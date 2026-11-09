@@ -11,7 +11,7 @@
 # the vast.ai template's environment variables); remote/train.sh picks it up.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.local/bin:$PATH"  # uv from setup.sh, even in a shell opened before it
+command -v uv >/dev/null || export PATH="$HOME/.local/bin:$PATH"  # uv from setup.sh in a shell opened before it
 source remote/_wandb.sh
 
 if [ ! -t 0 ]; then

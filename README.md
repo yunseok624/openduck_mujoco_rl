@@ -110,8 +110,30 @@ uv run python scripts/sim2sim.py logs/rsl_rl/open_duck_stand/<run>/<run>.onnx   
 **Step 3 (vast.ai)**: forward(vx 0–0.15 m/s, 3000 iter)
 ```bash
 bash remote/train.sh forward
-RESUME=<run 폴더명> FORWARD_ITERS=2000 bash remote/train.sh forward   # 이어서 더 학습할 때
+RESUME=<run 폴더명> FORWARD_ITERS=2000 bash remote/train.sh forward   # 이 디스크의 run을 2000 iter 더
 ```
+`train.sh`는 단계를 여러 개 받아 순서대로 실행합니다(`bash remote/train.sh stand forward`). 이어서 학습할 때 `*_ITERS`는 총 iteration이 아니라 **추가로 돌릴** iteration 수입니다.
+
+**학습이 끝나면 인스턴스 자동 정지 (`AUTO_STOP=1`)**
+```bash
+AUTO_STOP=1 bash remote/train.sh stand forward
+```
+- **정지 시점**: 모든 단계가 끝나거나 학습이 실패하면, 60초 뒤 이 인스턴스를 **stop**합니다. Ctrl-C로 직접 중단하면 멈추지 않고, 60초 안에 Ctrl-C를 누르면 정지가 취소됩니다.
+- **stop의 의미**: GPU 요금은 멈추지만 디스크는 남고 디스크 요금은 계속 나갑니다. destroy는 하지 않으니, 결과를 받은 뒤 vast.ai 콘솔에서 직접 지웁니다.
+- **TensorBoard만 쓴 경우**: 결과가 인스턴스 디스크에만 있습니다. 인스턴스를 다시 켠 뒤 `sync.sh pull`로 받고 나서 지우세요. W&B를 쓰면 학습 중에 이미 올라가 있습니다.
+- **필요한 것**: vast.ai가 인스턴스 안에 넣어 주는 `CONTAINER_ID`와 `CONTAINER_API_KEY`를 씁니다. 이 키는 그 인스턴스 하나만 시작·정지·삭제할 수 있어서 계정 API 키가 필요 없습니다([vast.ai 문서](https://docs.vast.ai/guides/instances/docker-environment)). 변수가 없거나 vastai CLI를 설치할 수 없으면 학습을 시작하기 **전에** 멈춥니다.
+
+**새 인스턴스에서 W&B 체크포인트로 이어 학습 (`RESUME_WANDB`)**
+
+인스턴스를 지웠거나 다른 인스턴스로 옮겨도, W&B에 올라간 체크포인트로 이어 학습할 수 있습니다.
+```bash
+bash remote/wandb_login.sh      # 새 인스턴스라면 먼저 로그인
+RESUME_WANDB=<entity>/open_duck_rl/<run_id> FORWARD_ITERS=2000 bash remote/train.sh forward
+RESUME_WANDB=<entity>/open_duck_rl/<run_id> RESUME_WANDB_CKPT=model_1500.pt bash remote/train.sh forward  # 특정 체크포인트
+```
+- **run 경로**: W&B run 페이지 Overview의 "Run path"에 있는 값입니다. `<run_id>`는 run 이름(날짜 폴더명)이 아니라 W&B가 붙인 짧은 ID입니다.
+- **체크포인트**: 기본은 그 run의 가장 마지막 `model_<N>.pt`를 받습니다. 받은 파일은 `logs/rsl_rl/open_duck_velocity/wandb_checkpoints/`에 저장됩니다.
+- **변수 이름**: wandb가 이미 `WANDB_RESUME`라는 환경변수를 다른 뜻(이어쓰기 모드)으로 쓰기 때문에, 이름을 `RESUME_WANDB`로 정했습니다.
 볼 지표는 `Train/mean_episode_length`(→1000), `Episode_Termination/fell_over`(→0), `Episode_Reward/track_lin_vel_xy`(↑)입니다. 영상은 `logs/rsl_rl/open_duck_velocity/<run>/videos/train/`에 저장되고, W&B를 쓰면 run 페이지에도 올라갑니다. 증상이 보이면 `velocity_env_cfg.py`의 보상 가중치를 고칩니다(가이드 Step 4 표 참고). 토끼뜀이 나오면 `USE_GAIT_PHASE = True`로 켭니다. obs에 gait clock이 추가되고, 좌우 발 교대 보상이 붙습니다. 코드를 고쳤으면 `sync.sh push`로 다시 올립니다.
 
 lateral/full 단계는 `remote/train.sh`에 아직 넣지 않았습니다. 할 때는 위 Task 절의 CLI 범위 인자로 직접 실행합니다.
