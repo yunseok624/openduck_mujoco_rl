@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run on your laptop. Moves code to the instance and logs back, over plain
+# ssh + tar (fresh vast.ai images often have no rsync).
+#
+#   bash remote/sync.sh push <user@host> <port>   # code -> instance (~/open_duck_rl)
+#   bash remote/sync.sh pull <user@host> <port>   # instance logs/ -> ./logs/
+#
+# <user@host> and <port> are from the vast.ai "Connect" button, e.g.
+#   ssh -p 41234 root@ssh5.vast.ai  ->  bash remote/sync.sh push root@ssh5.vast.ai 41234
+# REMOTE_DIR overrides the folder on the instance (default: open_duck_rl in $HOME).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+CMD="${1:?usage: remote/sync.sh push|pull <user@host> <port>}"
+HOST="${2:?missing <user@host>}"
+PORT="${3:?missing <port>}"
+REMOTE_DIR="${REMOTE_DIR:-open_duck_rl}"
+SSH=(ssh -p "$PORT" "$HOST")
+
+case "$CMD" in
+  push)
+    tar czf - --exclude=.venv --exclude=logs --exclude=__pycache__ \
+      --exclude=.pytest_cache --exclude=MUJOCO_LOG.TXT . |
+      "${SSH[@]}" "mkdir -p $REMOTE_DIR && tar xzf - -C $REMOTE_DIR"
+    echo "pushed to $HOST:$REMOTE_DIR" ;;
+  pull)
+    mkdir -p logs
+    "${SSH[@]}" "tar czf - -C $REMOTE_DIR logs" | tar xzf - -C .
+    echo "pulled into ./logs:"
+    ls -1d logs/rsl_rl/*/* 2>/dev/null | tail -5 ;;
+  *)
+    echo "unknown command: $CMD (push|pull)"; exit 1 ;;
+esac

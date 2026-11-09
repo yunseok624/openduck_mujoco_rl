@@ -1,0 +1,37 @@
+[build-system]
+requires = ["uv_build>=0.8.19,<0.14.0"]
+build-backend = "uv_build"
+
+[project]
+name = "open-duck-rl"
+version = "0.1.0"
+description = "Open Duck Mini v2 velocity-tracking RL (mjlab + RSL-RL), structured after pollen-robotics/microduck_rl"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    # Pinned: mjlab's API still moves between minor versions (microduck_rl is on
+    # 1.3.0 and differs). Bump deliberately and re-run tests/.
+    "mjlab==1.6.0",
+    # sim2sim.py runs ONNX policies on plain CPU MuJoCo.
+    "onnxruntime>=1.19.0",
+    "onnx>=1.17.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+# mjlab discovers task packages through this entry-point group, so
+# `uv run train Mjlab-Velocity-Flat-OpenDuck` works without touching mjlab.
+[project.entry-points."mjlab.tasks"]
+open_duck_rl = "open_duck_rl.tasks"
+
+[tool.uv.build-backend]
+module-name = "open_duck_rl"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+src = ["src"]
+indent-width = 4

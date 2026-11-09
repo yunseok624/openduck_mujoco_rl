@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+logs/
+wandb/
+*.onnx
+*.pt
+mujoco_saved_obs.pkl
+MUJOCO_LOG.TXT
