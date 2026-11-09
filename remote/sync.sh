@@ -14,6 +14,11 @@ cd "$(dirname "$0")/.."
 CMD="${1:?usage: remote/sync.sh push|pull <user@host> <port>}"
 HOST="${2:?missing <user@host>}"
 PORT="${3:?missing <port>}"
+[[ "$PORT" =~ ^[0-9]+$ ]] || {
+  echo "port must be the number after -p in vast.ai's Connect command, got '$PORT'"
+  echo "  ssh -p 40123 root@1.2.3.4 -L 8080:...  ->  bash remote/sync.sh $CMD root@1.2.3.4 40123"
+  exit 1
+}
 REMOTE_DIR="${REMOTE_DIR:-open_duck_rl}"
 SSH=(ssh -p "$PORT" "$HOST")
 

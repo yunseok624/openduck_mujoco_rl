@@ -13,6 +13,9 @@ dependencies = [
     # Pinned: mjlab's API still moves between minor versions (microduck_rl is on
     # 1.3.0 and differs). Bump deliberately and re-run tests/.
     "mjlab==1.6.0",
+    # mjlab pins rsl-rl-lib==5.4.2, whose W&B writer passes
+    # wandb.Settings(start_method="thread"); wandb 0.29+ rejects that argument.
+    "wandb>=0.22.3,<0.29",
     # sim2sim.py runs ONNX policies on plain CPU MuJoCo.
     "onnxruntime>=1.19.0",
     "onnx>=1.17.0",
