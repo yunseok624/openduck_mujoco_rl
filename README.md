@@ -87,7 +87,8 @@ W&B는 계정마다 따로 씁니다. 학습하는 사람이 **자기 API 키**�
 ```bash
 bash remote/wandb_login.sh      # 키 붙여넣기 (입력은 화면에 안 보임). setup.sh에서 y를 고르면 자동 실행
 ```
-- 키는 프롬프트에 표시되는 주소(현재 wandb 0.31은 `https://forge.coreweave.com/wandb/authorize`)에서 복사합니다. 저장 전에 서버에서 키를 확인하고, 그 머신의 `~/.netrc`(권한 600)에만 저장합니다. 계정을 바꾸려면 다시 실행합니다.
+- 키는 프롬프트에 표시되는 주소(`https://wandb.ai/authorize`)에서 복사합니다. 저장 전에 서버에서 키를 확인하고, 그 머신의 `~/.netrc`(권한 600)에만 저장합니다. 계정을 바꾸려면 다시 실행합니다.
+- wandb는 0.28.x로 고정했습니다. mjlab이 고정한 rsl-rl-lib 5.4.2가 wandb 0.29부터 없어진 설정(`start_method`)을 넘겨서, 0.29 이상에서는 W&B 로거로 학습을 시작하자마자 오류가 납니다.
 - 프롬프트 없이 쓰려면 vast.ai 템플릿의 환경변수에 `WANDB_API_KEY`를 넣습니다. 키 형식이 틀리면 `train.sh`가 TensorBoard로 넘어가지 않고 멈춥니다.
 - 팀 계정이나 다른 프로젝트에 기록하려면: `WANDB_USERNAME=<팀 이름> WANDB_PROJECT=<프로젝트> bash remote/train.sh ...` (기본값은 키 주인의 계정, 프로젝트 `open_duck_rl`).
 
@@ -134,7 +135,7 @@ RESUME_WANDB=<entity>/open_duck_rl/<run_id> RESUME_WANDB_CKPT=model_1500.pt bash
 - **run 경로**: W&B run 페이지 Overview의 "Run path"에 있는 값입니다. `<run_id>`는 run 이름(날짜 폴더명)이 아니라 W&B가 붙인 짧은 ID입니다.
 - **체크포인트**: 기본은 그 run의 가장 마지막 `model_<N>.pt`를 받습니다. 받은 파일은 `logs/rsl_rl/open_duck_velocity/wandb_checkpoints/`에 저장됩니다.
 - **변수 이름**: wandb가 이미 `WANDB_RESUME`라는 환경변수를 다른 뜻(이어쓰기 모드)으로 쓰기 때문에, 이름을 `RESUME_WANDB`로 정했습니다.
-볼 지표는 `Train/mean_episode_length`(→1000), `Episode_Termination/fell_over`(→0), `Episode_Reward/track_lin_vel_xy`(↑)입니다. 영상은 `logs/rsl_rl/open_duck_velocity/<run>/videos/train/`에 저장되고, W&B를 쓰면 run 페이지에도 올라갑니다. 증상이 보이면 `velocity_env_cfg.py`의 보상 가중치를 고칩니다(가이드 Step 4 표 참고). 토끼뜀이 나오면 `USE_GAIT_PHASE = True`로 켭니다. obs에 gait clock이 추가되고, 좌우 발 교대 보상이 붙습니다. 코드를 고쳤으면 `sync.sh push`로 다시 올립니다.
+볼 지표는 `Episode_Termination/fell_over`(→0), `Train/mean_episode_length`(→약 430), `Episode_Reward/track_lin_vel_xy`(↑)입니다. 학습 중에는 에피소드를 평균 10초마다 무작위로 끝내므로(아래 "무작위 재시작") 에피소드 길이는 넘어지지 않아도 1000(20초)이 아니라 약 430에서 멈춥니다. 넘어지는지는 `fell_over`로 판단합니다. 영상은 `logs/rsl_rl/open_duck_velocity/<run>/videos/train/`에 저장되고, W&B를 쓰면 run 페이지에도 올라갑니다. 증상이 보이면 `velocity_env_cfg.py`의 보상 가중치를 고칩니다(가이드 Step 4 표 참고). 토끼뜀이 나오면 `USE_GAIT_PHASE = True`로 켭니다. obs에 gait clock이 추가되고, 좌우 발 교대 보상이 붙습니다. 코드를 고쳤으면 `sync.sh push`로 다시 올립니다.
 
 lateral/full 단계는 `remote/train.sh`에 아직 넣지 않았습니다. 할 때는 위 Task 절의 CLI 범위 인자로 직접 실행합니다.
 
@@ -188,5 +189,6 @@ uv run python scripts/sim2sim.py <run>.onnx    # ↑↓ vx, ←→ vy, Q/E yaw, 
 
 - **tracking 보상**: mjlab 내장 대신 Playground 수식을 옮겼습니다. 내장 항은 z속도와 roll/pitch 각속도까지 exp 안에서 벌하고, 횡방향 허용폭이 없습니다. std=0.1에서는 오리의 좌우 흔들림을 강하게 벌합니다.
 - **명령 범위 확장**: 가이드대로 CLI 인자로 넓힙니다. 처음에 단계별 task를 따로 등록했던 것은 tuple을 `-0.2 0.2`로 넘겨 실패한 것을 mjlab 버그로 잘못 판단했기 때문이고, 지금은 제거했습니다.
+- **무작위 재시작** (`RANDOM_RESET_MEAN_S = 10`): 학습 중에만 매 스텝 작은 확률로 에피소드를 "시간 초과"로 끝냅니다(평균 10초). 정책이 서는 법을 배우면 모든 env가 같은 순간에 20초를 채우고 다 같이 재시작하게 되는데, 그 사이에는 학습 데이터에 "막 시작한 자세"가 없어서 정책이 시작 직후 자세를 바로잡는 법을 잊습니다. 첫 Stand 학습에서 `model_200`은 무작위 시작 256개 중 0개, `model_299`는 85개가 넘어졌습니다. 시간 초과로 처리하므로 보상과 학습 목표는 같고, play/sim2sim에는 적용하지 않습니다. 0으로 두면 끕니다.
 - **종료 조건**: 충돌 geom이 발바닥 두 개뿐이라 몸통이 바닥을 통과할 수 있습니다. 그래서 기울기 60°와 base 높이 0.08 m(HOME 0.16 m) 두 조건을 둡니다.
 - **gait phase 주기 0.5 s**는 임시값입니다. Playground 참조 주기는 pickle 안에 있어 확인하지 않았습니다.

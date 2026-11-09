@@ -68,6 +68,9 @@ GAIT_PERIOD = 0.5  # s. Tunable; Playground's reference period is inside its pic
 SIM_DT = 0.002
 DECIMATION = 10  # -> 50 Hz policy
 EPISODE_LENGTH_S = 20.0
+# Training only: also end episodes at random times (mean 10 s) so envs do not
+# all restart together. See mdp.random_truncation for why. 0 disables.
+RANDOM_RESET_MEAN_S = 10.0
 
 ##
 # Commands.
@@ -435,6 +438,12 @@ def make_open_duck_env_cfg(
         ),
         "nan": TerminationTermCfg(func=mdp.nan_detection),
     }
+    if RANDOM_RESET_MEAN_S > 0 and not play:
+        terminations["random_reset"] = TerminationTermCfg(
+            func=mdp.random_truncation,
+            params={"mean_episode_s": RANDOM_RESET_MEAN_S},
+            time_out=True,
+        )
 
     cfg = ManagerBasedRlEnvCfg(
         scene=SceneCfg(

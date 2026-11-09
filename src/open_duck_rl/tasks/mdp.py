@@ -123,6 +123,28 @@ def feet_contact_phase_match(
 
 
 ##
+# Terminations.
+##
+
+
+def random_truncation(env: ManagerBasedRlEnv, mean_episode_s: float) -> torch.Tensor:
+    """End each episode at a random moment, on average every mean_episode_s.
+
+    Register with time_out=True: this is a truncation, not a failure, so PPO
+    bootstraps the value and the "don't fall" objective is unchanged.
+
+    Why: once the policy can stand, all envs survive to the same fixed time
+    limit and restart together. Between those mass restarts every batch is
+    "already standing still" data, PPO forgets how to recover from the
+    perturbed reset pose, and falls right after each restart grow (seen in the
+    first Stand run: model_200 0/256 falls, model_299 85/256). Random
+    truncation keeps restarts spread out, so every batch has fresh starts.
+    """
+    p = env.step_dt / mean_episode_s
+    return torch.rand(env.num_envs, device=env.device) < p
+
+
+##
 # Penalties (negative weight).
 ##
 
