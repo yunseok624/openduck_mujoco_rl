@@ -91,6 +91,11 @@ MOVE_THRESHOLD = 0.02
 
 FEET_SENSOR = "feet_ground_contact"
 
+# Trunk-level and sole-flatness shaping (ported from MicroDuck, see PROJECT_LOG).
+UPRIGHT_WEIGHT = 2.0
+UPRIGHT_STD_SQ = 0.05
+FEET_FLAT_WEIGHT = -2.0  # cost = sum_stance sin^2(sole tilt); ~0.06 at 10 deg/foot
+
 
 def make_open_duck_env_cfg(
     stage: Stage = "forward",
@@ -390,7 +395,26 @@ def make_open_duck_env_cfg(
             },
         ),
         # Base stability.
-        "flat_orientation_l2": RewardTermCfg(func=mdp.flat_orientation_l2, weight=-2.0),
+        # Trunk level: Gaussian reward (MicroDuck recipe). A 4 deg lean cost only
+        # ~0.01/step under flat_orientation_l2 -- effectively free; this costs
+        # ~0.19/step at 4 deg. Left foot roll 10 deg was 5.3 deg of trunk roll.
+        "upright": RewardTermCfg(
+            func=mdp.upright,
+            weight=UPRIGHT_WEIGHT,
+            params={
+                "std": math.sqrt(UPRIGHT_STD_SQ),
+                "asset_cfg": SceneEntityCfg("robot", body_names=(C.TORSO_BODY,)),
+            },
+        ),
+        # Stance soles flat on the ground (gated on contact; swing foot is free).
+        "feet_flat": RewardTermCfg(
+            func=mdp.feet_flat_penalty,
+            weight=FEET_FLAT_WEIGHT,
+            params={
+                "sensor_name": FEET_SENSOR,
+                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
+            },
+        ),
         "lin_vel_z_l2": RewardTermCfg(func=mdp.lin_vel_z_l2, weight=-2.0),
         "ang_vel_xy_l2": RewardTermCfg(func=mdp.ang_vel_xy_l2, weight=-0.05),
         # Smoothness / effort.

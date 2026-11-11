@@ -161,6 +161,45 @@ def ang_vel_xy_l2(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _ROBOT) ->
     return torch.sum(torch.square(asset.data.root_link_ang_vel_b[:, :2]), dim=1)
 
 
+def feet_flat_penalty(
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+    asset_cfg: SceneEntityCfg = _ROBOT,
+) -> torch.Tensor:
+    """Stance-foot tilt: sum over feet in ground contact of (sole tilt)^2.
+
+    Projects gravity into each foot site frame; the xy part is sin(tilt) of the
+    sole away from horizontal (roll and pitch). Zero when the sole is flat. The
+    foot sites sit on the sole with +z normal to it (measured: sole is flat
+    exactly when the site z axis is vertical), so no offset is needed.
+
+    Gated by that foot's own ground contact: the swing foot may tilt freely.
+    An ungated version is minimised by never lifting a foot, which blocks the
+    stride (MicroDuck's roller task hit exactly that).
+
+    Why: the ankle has a single pitch axis, so nothing else in the reward sees
+    foot roll. The trained policy walked on the outer edge of each sole
+    (10 deg left, 13 deg right) with a single point of contact.
+    """
+    from mjlab.utils.lab_api.math import quat_apply_inverse
+
+    asset: Entity = env.scene[asset_cfg.name]
+    contact: ContactSensor = env.scene[sensor_name]
+    found = contact.data.found
+    assert found is not None
+    quats = asset.data.site_quat_w[:, asset_cfg.site_ids, :]  # [B, F, 4]
+    # gravity_vec_w may be [3] or [B, 3]; normalise per row (a global norm over
+    # all envs shrinks the penalty by num_envs -- caught by test_feet_flat).
+    gravity = torch.nn.functional.normalize(
+        asset.data.gravity_vec_w.reshape(-1, 3), dim=-1
+    ).expand(quats.shape[0], 3)
+    per_foot = torch.zeros(quats.shape[:2], device=env.device)
+    for i in range(quats.shape[1]):
+        g_site = quat_apply_inverse(quats[:, i, :], gravity)
+        per_foot[:, i] = torch.sum(torch.square(g_site[:, :2]), dim=1)
+    return torch.sum(per_foot * (found > 0).float(), dim=1)
+
+
 def joint_deviation_l1(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _ROBOT) -> torch.Tensor:
     """Sum |q - q_default| over the selected joints (e.g. hip yaw/roll, head)."""
     asset: Entity = env.scene[asset_cfg.name]
