@@ -3,7 +3,7 @@
 Source of truth for the robot side of the sim2real contract:
   - MJCF:      xmls/open_duck_mini_v2.xml  (copied verbatim from apirrone/Open_Duck_Playground)
   - Joints:    JOINT_NAMES (order == MJCF tree order == actuator order == runtime order)
-  - HOME pose: HOME_JOINT_POS (== the "home" keyframe in Playground scene_flat_terrain.xml)
+  - HOME pose: HOME_JOINT_POS (Playground "home" keyframe, hip_roll zeroed)
   - Actuator:  STS3215 values identified with Rhoban/bam, taken from the MJCF
                <default class="sts3215"> block.
 
@@ -82,10 +82,12 @@ FOOT_BODIES = ("foot_assembly", "foot_assembly_2")
 # HOME pose.
 ##
 
-# Playground "home" keyframe ctrl, in JOINT_NAMES order.
+# Playground "home" keyframe ctrl, in JOINT_NAMES order, except hip_roll = 0:
+# the original +3.0 / -3.7 deg tilted the right sole onto its outer edge at rest.
+# Runtime init_pos must match (tests/test_obs_layout.py).
 HOME_JOINT_POS: dict[str, float] = {
     "left_hip_yaw": 0.002,
-    "left_hip_roll": 0.053,
+    "left_hip_roll": 0.0,
     "left_hip_pitch": -0.63,
     "left_knee": 1.368,
     "left_ankle": -0.784,
@@ -94,7 +96,7 @@ HOME_JOINT_POS: dict[str, float] = {
     "head_yaw": 0.0,
     "head_roll": 0.0,
     "right_hip_yaw": -0.003,
-    "right_hip_roll": -0.065,
+    "right_hip_roll": 0.0,
     "right_hip_pitch": 0.635,
     "right_knee": 1.379,
     "right_ankle": -0.796,

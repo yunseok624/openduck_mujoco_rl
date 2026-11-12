@@ -36,8 +36,8 @@ RUNTIME_JOINT_ORDER = (
     "neck_pitch", "head_pitch", "head_yaw", "head_roll",
     "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle",
 )  # fmt: skip
-RUNTIME_INIT_POS = (0.002, 0.053, -0.63, 1.368, -0.784, 0.0, 0.0, 0.0, 0.0,
-                    -0.003, -0.065, 0.635, 1.379, -0.796)  # fmt: skip
+RUNTIME_INIT_POS = (0.002, 0.0, -0.63, 1.368, -0.784, 0.0, 0.0, 0.0, 0.0,
+                    -0.003, 0.0, 0.635, 1.379, -0.796)  # fmt: skip
 
 N = len(RUNTIME_JOINT_ORDER)
 EXPECTED_ACTOR_OBS = [

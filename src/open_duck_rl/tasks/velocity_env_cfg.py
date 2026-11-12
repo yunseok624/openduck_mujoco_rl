@@ -374,9 +374,13 @@ def make_open_duck_env_cfg(
         # Gait shaping. Anti-foot-drag.
         "feet_air_time": RewardTermCfg(
             func=mdp.feet_air_time,
-            weight=0.5,
+            weight=1.5,
             params={
                 "sensor_name": FEET_SENSOR,
+                # Reward is +1 per step while a foot's air time is in [min, max], so
+                # weight (not min) is what rewards longer swings. min 0.15 (8 steps)
+                # was never reached early: zero signal, policy vibrated forward
+                # with air_time_mean < 0.05 s at 2000 iter.
                 "threshold_min": 0.1,
                 "threshold_max": 0.3,
                 "command_name": "twist",
