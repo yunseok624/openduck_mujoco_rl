@@ -376,6 +376,8 @@ def make_open_duck_env_cfg(
         # Gait shaping. Anti-foot-drag.
         "feet_air_time": RewardTermCfg(
             func=mdp.feet_air_time,
+            # 3.0 failed: reward only checks the command, not motion, so the policy
+            # marched in place (50 mm lift, 0.06 m/s at 0.10 cmd, yaw tracking lost).
             weight=1.5,
             params={
                 "sensor_name": FEET_SENSOR,
