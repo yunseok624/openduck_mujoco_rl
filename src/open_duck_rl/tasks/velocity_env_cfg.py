@@ -32,7 +32,13 @@ from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.scene import SceneCfg
-from mjlab.sensor import ContactMatch, ContactSensorCfg
+from mjlab.sensor import (
+    ContactMatch,
+    ContactSensorCfg,
+    ObjRef,
+    RingPatternCfg,
+    TerrainHeightSensorCfg,
+)
 from mjlab.sim import MujocoCfg, SimulationCfg
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.terrains import TerrainEntityCfg
@@ -90,12 +96,18 @@ COMMAND_STAGES: dict[str, tuple[tuple[float, float], ...]] = {
 MOVE_THRESHOLD = 0.02
 
 FEET_SENSOR = "feet_ground_contact"
+FOOT_HEIGHT_SENSOR = "foot_height_scan"
 
 # Trunk-level and sole-flatness shaping (ported from MicroDuck, see PROJECT_LOG).
 UPRIGHT_WEIGHT = 2.0
 UPRIGHT_STD_SQ = 0.05
 FEET_FLAT_WEIGHT = -2.0  # cost = sum_stance sin^2(sole tilt); ~0.06 at 10 deg/foot
 HIP_ROLL_WEIGHT = -1.0  # L1 on hip_roll deviation; 11 deg (0.19 rad) costs ~0.38/step over 2 legs
+# Swing foot height. MicroDuck: 2 cm with weights -2.0 / -0.25 (mjlab defaults). Measured
+# OpenDuck lift at vx=0.1: 13-14 mm (hip_roll split run), 19-27 mm (older run).
+FOOT_CLEARANCE_TARGET = 0.02
+FOOT_CLEARANCE_WEIGHT = -2.0
+FOOT_SWING_HEIGHT_WEIGHT = -0.25
 
 
 def make_open_duck_env_cfg(
@@ -135,6 +147,20 @@ def make_open_duck_env_cfg(
         reduce="netforce",
         num_slots=1,
         track_air_time=True,
+    )
+
+    # Height of each sole site above the floor (ray down from the site). Sites sit
+    # on the sole, so this is ~0 in stance. Reward-only: not an observation, so
+    # the runtime obs contract is unchanged.
+    foot_height_scan = TerrainHeightSensorCfg(
+        name=FOOT_HEIGHT_SENSOR,
+        frame=tuple(ObjRef(type="site", name=n, entity="robot") for n in C.FOOT_SITES),
+        pattern=RingPatternCfg.single_ring(radius=0.04, num_samples=2),
+        ray_alignment="yaw",
+        max_distance=1.0,
+        exclude_parent_body=True,
+        include_geom_groups=(0,),
+        debug_vis=False,
     )
 
     ##
@@ -402,6 +428,31 @@ def make_open_duck_env_cfg(
                 "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
             },
         ),
+        # Swing foot height (MicroDuck recipe). clearance: |height - target| x foot
+        # speed, so only a moving foot is judged. swing_height: peak height at each
+        # landing vs target. Neither needs the foot to move forward.
+        "foot_clearance": RewardTermCfg(
+            func=mdp.feet_clearance,
+            weight=FOOT_CLEARANCE_WEIGHT,
+            params={
+                "target_height": FOOT_CLEARANCE_TARGET,
+                "height_sensor_name": FOOT_HEIGHT_SENSOR,
+                "command_name": "twist",
+                "command_threshold": MOVE_THRESHOLD,
+                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
+            },
+        ),
+        "foot_swing_height": RewardTermCfg(
+            func=mdp.feet_swing_height,
+            weight=FOOT_SWING_HEIGHT_WEIGHT,
+            params={
+                "sensor_name": FEET_SENSOR,
+                "height_sensor_name": FOOT_HEIGHT_SENSOR,
+                "target_height": FOOT_CLEARANCE_TARGET,
+                "command_name": "twist",
+                "command_threshold": MOVE_THRESHOLD,
+            },
+        ),
         # Base stability.
         # Trunk level: Gaussian reward (MicroDuck recipe). A 4 deg lean cost only
         # ~0.01/step under flat_orientation_l2 -- effectively free; this costs
@@ -489,7 +540,7 @@ def make_open_duck_env_cfg(
         scene=SceneCfg(
             terrain=TerrainEntityCfg(terrain_type="plane"),
             entities={"robot": robot_cfg},
-            sensors=(feet_contact,),
+            sensors=(feet_contact, foot_height_scan),
             num_envs=1,
             extent=1.0,
         ),
