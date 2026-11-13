@@ -75,7 +75,7 @@ uv run play Mjlab-Velocity-Flat-OpenDuck --agent zero # viewer로 눈으로 확�
 bash remote/sync.sh push root@ssh5.vast.ai 41234
 # 인스턴스: 한 번만
 ssh -p 41234 root@ssh5.vast.ai
-cd ~/open_duck_rl
+cd ~/openduck_mujoco_rl
 bash remote/setup.sh            # "EGL ok"와 "13 passed" 확인. 마지막에 W&B 로그인 여부를 물음
 ```
 `setup.sh`가 `EGL FAILED`를 출력하면 그 인스턴스에서는 영상 녹화가 안 되니 `VIDEO=False`로 학습합니다.

@@ -2,12 +2,12 @@
 # Run on your laptop. Moves code to the instance and logs back, over plain
 # ssh + tar (fresh vast.ai images often have no rsync).
 #
-#   bash remote/sync.sh push <user@host> <port>   # code -> instance (~/open_duck_rl)
+#   bash remote/sync.sh push <user@host> <port>   # code -> instance (~/openduck_mujoco_rl)
 #   bash remote/sync.sh pull <user@host> <port>   # instance logs/ -> ./logs/
 #
 # <user@host> and <port> are from the vast.ai "Connect" button, e.g.
 #   ssh -p 41234 root@ssh5.vast.ai  ->  bash remote/sync.sh push root@ssh5.vast.ai 41234
-# REMOTE_DIR overrides the folder on the instance (default: open_duck_rl in $HOME).
+# REMOTE_DIR overrides the folder on the instance (default: openduck_mujoco_rl in $HOME).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,7 +19,7 @@ PORT="${3:?missing <port>}"
   echo "  ssh -p 40123 root@1.2.3.4 -L 8080:...  ->  bash remote/sync.sh $CMD root@1.2.3.4 40123"
   exit 1
 }
-REMOTE_DIR="${REMOTE_DIR:-open_duck_rl}"
+REMOTE_DIR="${REMOTE_DIR:-openduck_mujoco_rl}"
 SSH=(ssh -p "$PORT" "$HOST")
 
 case "$CMD" in
