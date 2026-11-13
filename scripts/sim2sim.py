@@ -1,8 +1,14 @@
 """Sim2sim: run an mjlab-exported ONNX policy in plain CPU MuJoCo (guide Step 3/5).
 
-Different engine settings from training on purpose (mujoco C instead of
-mujoco_warp, the Playground scene's own <option> and XML actuators). If the gait
-survives this, obs order / normalization / dt / actuator setup are consistent.
+Different engine from training on purpose (mujoco C instead of mujoco_warp, XML
+actuators). If the gait survives this, obs order / normalization / dt / actuator
+setup are consistent.
+
+Solver: by default the training solver (TRAIN_SOLVER, = velocity_env_cfg
+MujocoCfg). The Playground XML's own <option iterations="1" ls_iterations="5">
+leaves contacts under-converged: policies that walk straight in mjlab turned
+-17..-46 deg per 20 s at vx 0.1 under it, and every sim2sim number before
+2026-11-13 was measured that way. `--solver xml` keeps it as a stress test.
 
 Everything about the policy interface is read from the ONNX metadata that
 mjlab attaches on export (joint_names, default_joint_pos, action_scale,
@@ -16,9 +22,20 @@ Usage (local CPU):
   uv run python scripts/sim2sim.py <policy.onnx> --headless --duration 10 --cmd 0.1 0 0
   # Also check ONNX == PyTorch checkpoint on real sim observations (Step 5)
   uv run python scripts/sim2sim.py <policy.onnx> --headless --compare-ckpt <run>/model_XXXX.pt
+  # Stress test: the XML's 1-iteration Playground solver
+  uv run python scripts/sim2sim.py <policy.onnx> --solver xml
+  # Hold the start heading (outer P loop on wz, like an operator steering)
+  uv run python scripts/sim2sim.py <policy.onnx> --hold-heading
+
+Heading: the policy tracks a yaw *rate*, never sees its heading, so a 0.1 deg/s
+bias adds up (C and 06-20-02 at vx 0.1: +14.5 / -8.0 deg and ~1 m sideways in
+120 s). --hold-heading closes that loop outside the policy, the job a joystick
+operator does on the real robot. Its wz is clipped to HEADING_WZ_MAX because
+forward-stage policies were trained with wz = 0 only: at vx 0.1 they track
+|wz| <= 0.05 rad/s, are erratic at 0.1 and fall at 0.2.
 
 Viewer keys: Up/Down = +-vx, Left/Right = +-vy, Q/E = +-yaw, Space = stop,
-             Backspace = reset pose.
+             Backspace = reset pose. The camera tracks the robot.
 """
 
 from __future__ import annotations
@@ -46,6 +63,41 @@ GYRO_SENSOR = "gyro"
 # Command ranges for keyboard control (Playground joystick ranges).
 VX_MAX, VY_MAX, WZ_MAX = 0.15, 0.2, 1.0
 FALL_ANGLE = math.radians(60.0)  # same as training termination
+CAM_DISTANCE, CAM_ELEVATION, CAM_AZIMUTH = 1.0, -10.0, 90.0  # mjlab play view
+
+# mjlab training solver: velocity_env_cfg MujocoCfg(iterations=10, ls_iterations=20)
+# with MujocoCfg defaults (implicitfast, no disable flags, so eulerdamp is on).
+# tests/test_sim2sim_solver.py keeps this equal to the env cfg.
+# --hold-heading: wz = clip(KP * (target - yaw), +-WZ_MAX), only while a linear
+# command is given (below MOVE_THRESHOLD the policy is asked to stand still, and
+# a nonzero wz would make it step; = velocity_env_cfg.MOVE_THRESHOLD).
+HEADING_KP = 1.0
+HEADING_WZ_MAX = 0.05
+MOVE_THRESHOLD = 0.02
+
+
+def wrap_angle(a: float) -> float:
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def heading_wz(target_yaw: float, yaw: float) -> float:
+    return float(np.clip(HEADING_KP * wrap_angle(target_yaw - yaw), -HEADING_WZ_MAX, HEADING_WZ_MAX))
+
+
+TRAIN_SOLVER = {"iterations": 10, "ls_iterations": 20, "integrator": "implicitfast"}
+SOLVERS = ("train", "xml")
+
+
+def apply_solver(model: mujoco.MjModel, solver: str) -> None:
+    """'train' = mjlab training solver; 'xml' = keep the scene XML <option>."""
+    if solver == "xml":
+        return
+    if solver != "train":
+        raise ValueError(f"solver must be one of {SOLVERS}, got {solver!r}")
+    model.opt.iterations = TRAIN_SOLVER["iterations"]
+    model.opt.ls_iterations = TRAIN_SOLVER["ls_iterations"]
+    model.opt.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    model.opt.disableflags = 0  # XML disables eulerdamp; mjlab clears all flags
 
 
 def load_policy(path: str) -> tuple[ort.InferenceSession, dict[str, str]]:
@@ -64,6 +116,8 @@ class Sim2Sim:
         meta: dict[str, str],
         sess: ort.InferenceSession | None = None,
         scene_xml: Path = SCENE_XML,
+        solver: str = "train",
+        hold_heading: bool = False,
     ):
         """`meta` is the ONNX metadata dict. `sess` may be None to use only the
         obs builders (tests/test_obs_layout.py does this)."""
@@ -87,6 +141,8 @@ class Sim2Sim:
             raise ValueError("Policy uses gait_phase but metadata has no gait_period.")
 
         self.model = mujoco.MjModel.from_xml_path(str(scene_xml))
+        apply_solver(self.model, solver)
+        self.solver = solver
         self.data = mujoco.MjData(self.model)
         physics_dt = float(m.get("physics_dt", self.model.opt.timestep))
         self.model.opt.timestep = physics_dt
@@ -105,12 +161,15 @@ class Sim2Sim:
         self.input_name = sess.get_inputs()[0].name if sess else None
         self.obs_dim = sess.get_inputs()[0].shape[-1] if sess else None
         self.command = np.zeros(3)
+        self.hold_heading = hold_heading
         self.reset()
 
     @classmethod
-    def from_onnx(cls, onnx_path: str, scene_xml: Path = SCENE_XML) -> "Sim2Sim":
+    def from_onnx(
+        cls, onnx_path: str, scene_xml: Path = SCENE_XML, solver: str = "train", hold_heading: bool = False
+    ) -> "Sim2Sim":
         sess, meta = load_policy(onnx_path)
-        return cls(meta, sess, scene_xml)
+        return cls(meta, sess, scene_xml, solver, hold_heading)
 
     # -- state ---------------------------------------------------------------
 
@@ -122,6 +181,21 @@ class Sim2Sim:
         mujoco.mj_forward(self.model, self.data)
         self.last_action = np.zeros(len(self.joint_names))
         self.step_count = 0
+        self.target_yaw = self.yaw()
+
+    def yaw(self) -> float:
+        rot = self.data.xmat[self.root_id].reshape(3, 3)
+        return math.atan2(rot[1, 0], rot[0, 0])
+
+    def update_heading_command(self) -> None:
+        """--hold-heading: overwrite command[2] from the heading error."""
+        if not self.hold_heading:
+            return
+        if np.abs(self.command[:2]).sum() < MOVE_THRESHOLD:
+            self.command[2] = 0.0
+            self.target_yaw = self.yaw()  # standing: accept the current heading
+            return
+        self.command[2] = heading_wz(self.target_yaw, self.yaw())
 
     def projected_gravity(self) -> np.ndarray:
         rot = self.data.xmat[self.root_id].reshape(3, 3)  # body -> world
@@ -158,6 +232,7 @@ class Sim2Sim:
     # -- control ---------------------------------------------------------------
 
     def policy_step(self) -> np.ndarray:
+        self.update_heading_command()
         obs = self.observation()
         action = self.sess.run(None, {self.input_name: obs[None, :]})[0][0]
         self.last_action = action.astype(np.float64)
@@ -207,6 +282,7 @@ def compare_with_checkpoint(sim: Sim2Sim, ckpt_path: str, observations: list[np.
 def run_headless(sim: Sim2Sim, duration: float, compare_ckpt: str | None) -> bool:
     n_steps = int(duration / sim.step_dt)
     start_xy = sim.data.qpos[:2].copy()
+    start_yaw, yaws = sim.yaw(), []
     recorded, vx, heights = [], [], []
     fell_at = None
     for i in range(n_steps):
@@ -215,6 +291,7 @@ def run_headless(sim: Sim2Sim, duration: float, compare_ckpt: str | None) -> boo
         rot = sim.data.xmat[sim.root_id].reshape(3, 3)
         vx.append((rot.T @ sim.data.qvel[:3])[0])
         heights.append(sim.data.qpos[2])
+        yaws.append(sim.yaw())
         if sim.tilt() > FALL_ANGLE or sim.data.qpos[2] < 0.08:
             fell_at = (i + 1) * sim.step_dt
             break
@@ -223,6 +300,11 @@ def run_headless(sim: Sim2Sim, duration: float, compare_ckpt: str | None) -> boo
     print(f"survived      : {'NO, fell at %.2fs' % fell_at if fell_at else f'yes, {duration:.1f}s'}")
     print(f"mean vx (body): {np.mean(vx):+.3f} m/s   distance: {dist:.3f} m")
     print(f"base height   : mean {np.mean(heights):.3f}  min {np.min(heights):.3f}")
+    d = sim.data.qpos[:2] - start_xy
+    lateral = -math.sin(start_yaw) * d[0] + math.cos(start_yaw) * d[1]
+    turned = math.degrees(np.unwrap([start_yaw] + yaws)[-1] - start_yaw)
+    print(f"heading       : turned {turned:+.1f} deg, lateral {lateral:+.3f} m"
+          f"{' (hold-heading on)' if sim.hold_heading else ''}")
     if compare_ckpt:
         compare_with_checkpoint(sim, compare_ckpt, recorded[:200])
     return fell_at is None
@@ -246,6 +328,12 @@ def run_viewer(sim: Sim2Sim) -> None:
         print(f"command (vx, vy, wz) = {np.round(sim.command, 3)}")
 
     with mujoco.viewer.launch_passive(sim.model, sim.data, key_callback=on_key) as viewer:
+        with viewer.lock():  # follow the base; same view as velocity_env_cfg ViewerConfig
+            viewer.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+            viewer.cam.trackbodyid = sim.root_id
+            viewer.cam.distance = CAM_DISTANCE
+            viewer.cam.elevation = CAM_ELEVATION
+            viewer.cam.azimuth = CAM_AZIMUTH
         while viewer.is_running():
             t0 = time.time()
             sim.policy_step()
@@ -262,12 +350,18 @@ def main() -> None:
     p.add_argument("--cmd", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("VX", "VY", "WZ"))
     p.add_argument("--compare-ckpt", help="model_*.pt from the same run (headless only)")
     p.add_argument("--scene", default=str(SCENE_XML))
+    p.add_argument("--solver", choices=SOLVERS, default="train",
+                   help="train = mjlab training solver (default); xml = scene XML <option> (stress test)")
+    p.add_argument("--hold-heading", action="store_true",
+                   help="hold the start heading with a clipped P loop on the wz command")
     args = p.parse_args()
 
-    sim = Sim2Sim.from_onnx(args.onnx, Path(args.scene))
+    sim = Sim2Sim.from_onnx(args.onnx, Path(args.scene), args.solver, args.hold_heading)
     sim.command[:] = args.cmd
     print(f"obs terms : {list(zip(sim.obs_names, [sim.obs_term(n).shape[0] for n in sim.obs_names]))}")
     print(f"obs dim   : {sim.obs_dim}, step_dt {sim.step_dt}, decimation {sim.decimation}")
+    o = sim.model.opt
+    print(f"solver    : {args.solver} (iterations {o.iterations}, ls {o.ls_iterations}, integrator {o.integrator})")
     if args.headless:
         ok = run_headless(sim, args.duration, args.compare_ckpt)
         raise SystemExit(0 if ok else 1)

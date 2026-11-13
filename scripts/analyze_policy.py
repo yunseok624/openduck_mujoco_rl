@@ -3,6 +3,7 @@
 Usage:
   uv run python scripts/analyze_policy.py logs/rsl_rl/open_duck_velocity/<run>/<run>.onnx
   uv run python scripts/analyze_policy.py <policy.onnx> --no-robust   # skip the slow part
+  uv run python scripts/analyze_policy.py <policy.onnx> --solver xml  # 1-iteration stress test
 
 Sections:
   gait    per command vx: speed, touchdowns, air time, lift, stride, double support,
@@ -22,9 +23,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sim2sim import FALL_ANGLE, Sim2Sim  # noqa: E402
+from sim2sim import FALL_ANGLE, SOLVERS, Sim2Sim  # noqa: E402
 
 FEET = ("left_foot", "right_foot")
+SOLVER = "train"  # set from --solver; see sim2sim.TRAIN_SOLVER
 
 
 class Probe:
@@ -73,7 +75,7 @@ class Probe:
 
 
 def rollout(path: str, vx: float, seconds: float = 10.0) -> tuple[list[dict], float]:
-    sim = Sim2Sim.from_onnx(path)
+    sim = Sim2Sim.from_onnx(path, solver=SOLVER)
     probe = Probe(sim)
     sim.command[:] = (vx, 0.0, 0.0)
     rows = []
@@ -127,7 +129,7 @@ def gait_and_tilt(path: str, vx: float) -> None:
 
 def robust(path: str, n: int = 12, seconds: float = 10.0) -> None:
     def one(kind: str, seed: int) -> bool:
-        sim = Sim2Sim.from_onnx(path)
+        sim = Sim2Sim.from_onnx(path, solver=SOLVER)
         rng = np.random.default_rng(seed)
         sim.command[:] = (0.1, 0.0, 0.0)
         base = sim.obs_term
@@ -172,8 +174,11 @@ def main() -> None:
     p.add_argument("onnx")
     p.add_argument("--vx", type=float, nargs="+", default=(0.0, 0.05, 0.1, 0.15))
     p.add_argument("--no-robust", action="store_true")
+    p.add_argument("--solver", choices=SOLVERS, default="train")
     a = p.parse_args()
-    print(a.onnx)
+    global SOLVER
+    SOLVER = a.solver
+    print(f"{a.onnx}  [solver {a.solver}]")
     for vx in a.vx:
         gait_and_tilt(a.onnx, vx)
     if not a.no_robust:
