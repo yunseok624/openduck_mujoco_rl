@@ -95,6 +95,7 @@ FEET_SENSOR = "feet_ground_contact"
 UPRIGHT_WEIGHT = 2.0
 UPRIGHT_STD_SQ = 0.05
 FEET_FLAT_WEIGHT = -2.0  # cost = sum_stance sin^2(sole tilt); ~0.06 at 10 deg/foot
+HIP_ROLL_WEIGHT = -1.0  # L1 on hip_roll deviation; 11 deg (0.19 rad) costs ~0.38/step over 2 legs
 
 
 def make_open_duck_env_cfg(
@@ -354,7 +355,8 @@ def make_open_duck_env_cfg(
     # Rewards (guide Step 2 table). Final reward = sum(weight * value) * step_dt.
     ##
 
-    hip_cfg = SceneEntityCfg("robot", joint_names=(r".*_hip_yaw", r".*_hip_roll"))
+    hip_yaw_cfg = SceneEntityCfg("robot", joint_names=(r".*_hip_yaw",))
+    hip_roll_cfg = SceneEntityCfg("robot", joint_names=(r".*_hip_roll",))
     head_cfg = SceneEntityCfg("robot", joint_names=C.HEAD_JOINTS)
 
     rewards = {
@@ -425,8 +427,16 @@ def make_open_duck_env_cfg(
         "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.1),
         "torques_l2": RewardTermCfg(func=mdp.joint_torques_l2, weight=-1e-3),
         # Posture.
-        "joint_deviation_hip": RewardTermCfg(
-            func=mdp.joint_deviation_l1, weight=-0.2, params={"asset_cfg": hip_cfg}
+        "joint_deviation_hip_yaw": RewardTermCfg(
+            func=mdp.joint_deviation_l1, weight=-0.2, params={"asset_cfg": hip_yaw_cfg}
+        ),
+        # Split from yaw: with no ankle roll, the policy brought the feet together
+        # by +-11 deg of hip_roll to stay over the stance foot (soles 13 deg on
+        # the outer edge, feet 65 mm closer). -0.2 was cheaper than the gait gain.
+        "joint_deviation_hip_roll": RewardTermCfg(
+            func=mdp.joint_deviation_l1,
+            weight=HIP_ROLL_WEIGHT,
+            params={"asset_cfg": hip_roll_cfg},
         ),
         "joint_deviation_head": RewardTermCfg(
             func=mdp.joint_deviation_l1, weight=-0.5, params={"asset_cfg": head_cfg}
