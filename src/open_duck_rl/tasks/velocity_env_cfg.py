@@ -98,16 +98,14 @@ MOVE_THRESHOLD = 0.02
 FEET_SENSOR = "feet_ground_contact"
 FOOT_HEIGHT_SENSOR = "foot_height_scan"
 
-# Trunk-level and sole-flatness shaping (ported from MicroDuck, see PROJECT_LOG).
-UPRIGHT_WEIGHT = 2.0
-UPRIGHT_STD_SQ = 0.05
-FEET_FLAT_WEIGHT = -2.0  # cost = sum_stance sin^2(sole tilt); ~0.06 at 10 deg/foot
-HIP_ROLL_WEIGHT = -1.0  # L1 on hip_roll deviation; 11 deg (0.19 rad) costs ~0.38/step over 2 legs
-# Swing foot height. MicroDuck: 2 cm with weights -2.0 / -0.25 (mjlab defaults). Measured
-# OpenDuck lift at vx=0.1: 13-14 mm (hip_roll split run), 19-27 mm (older run).
+# Swing foot height (MicroDuck recipe: 2 cm, mjlab default weights -2.0 / -0.25).
 FOOT_CLEARANCE_TARGET = 0.02
 FOOT_CLEARANCE_WEIGHT = -2.0
 FOOT_SWING_HEIGHT_WEIGHT = -0.25
+
+# Trunk level shaping (ported from MicroDuck).
+UPRIGHT_WEIGHT = 2.0
+UPRIGHT_STD_SQ = 0.05
 
 
 def make_open_duck_env_cfg(
@@ -381,8 +379,7 @@ def make_open_duck_env_cfg(
     # Rewards (guide Step 2 table). Final reward = sum(weight * value) * step_dt.
     ##
 
-    hip_yaw_cfg = SceneEntityCfg("robot", joint_names=(r".*_hip_yaw",))
-    hip_roll_cfg = SceneEntityCfg("robot", joint_names=(r".*_hip_roll",))
+    hip_cfg = SceneEntityCfg("robot", joint_names=(r".*_hip_yaw", r".*_hip_roll"))
     head_cfg = SceneEntityCfg("robot", joint_names=C.HEAD_JOINTS)
 
     rewards = {
@@ -402,15 +399,9 @@ def make_open_duck_env_cfg(
         # Gait shaping. Anti-foot-drag.
         "feet_air_time": RewardTermCfg(
             func=mdp.feet_air_time,
-            # 3.0 failed: reward only checks the command, not motion, so the policy
-            # marched in place (50 mm lift, 0.06 m/s at 0.10 cmd, yaw tracking lost).
-            weight=1.5,
+            weight=0.5,
             params={
                 "sensor_name": FEET_SENSOR,
-                # Reward is +1 per step while a foot's air time is in [min, max], so
-                # weight (not min) is what rewards longer swings. min 0.15 (8 steps)
-                # was never reached early: zero signal, policy vibrated forward
-                # with air_time_mean < 0.05 s at 2000 iter.
                 "threshold_min": 0.1,
                 "threshold_max": 0.3,
                 "command_name": "twist",
@@ -456,7 +447,8 @@ def make_open_duck_env_cfg(
         # Base stability.
         # Trunk level: Gaussian reward (MicroDuck recipe). A 4 deg lean cost only
         # ~0.01/step under flat_orientation_l2 -- effectively free; this costs
-        # ~0.19/step at 4 deg. Left foot roll 10 deg was 5.3 deg of trunk roll.
+        # ~0.19/step at 4 deg. Added to cut the left-right trunk sway (trunk roll
+        # p-p 11.8 deg at vx 0.1 in run 2026-11-20_08-06-00).
         "upright": RewardTermCfg(
             func=mdp.upright,
             weight=UPRIGHT_WEIGHT,
@@ -465,31 +457,14 @@ def make_open_duck_env_cfg(
                 "asset_cfg": SceneEntityCfg("robot", body_names=(C.TORSO_BODY,)),
             },
         ),
-        # Stance soles flat on the ground (gated on contact; swing foot is free).
-        "feet_flat": RewardTermCfg(
-            func=mdp.feet_flat_penalty,
-            weight=FEET_FLAT_WEIGHT,
-            params={
-                "sensor_name": FEET_SENSOR,
-                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
-            },
-        ),
         "lin_vel_z_l2": RewardTermCfg(func=mdp.lin_vel_z_l2, weight=-2.0),
         "ang_vel_xy_l2": RewardTermCfg(func=mdp.ang_vel_xy_l2, weight=-0.05),
         # Smoothness / effort.
         "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.1),
         "torques_l2": RewardTermCfg(func=mdp.joint_torques_l2, weight=-1e-3),
         # Posture.
-        "joint_deviation_hip_yaw": RewardTermCfg(
-            func=mdp.joint_deviation_l1, weight=-0.2, params={"asset_cfg": hip_yaw_cfg}
-        ),
-        # Split from yaw: with no ankle roll, the policy brought the feet together
-        # by +-11 deg of hip_roll to stay over the stance foot (soles 13 deg on
-        # the outer edge, feet 65 mm closer). -0.2 was cheaper than the gait gain.
-        "joint_deviation_hip_roll": RewardTermCfg(
-            func=mdp.joint_deviation_l1,
-            weight=HIP_ROLL_WEIGHT,
-            params={"asset_cfg": hip_roll_cfg},
+        "joint_deviation_hip": RewardTermCfg(
+            func=mdp.joint_deviation_l1, weight=-0.2, params={"asset_cfg": hip_cfg}
         ),
         "joint_deviation_head": RewardTermCfg(
             func=mdp.joint_deviation_l1, weight=-0.5, params={"asset_cfg": head_cfg}
