@@ -82,11 +82,15 @@ FOOT_BODIES = ("foot_assembly", "foot_assembly_2")
 # HOME pose.
 ##
 
-# Playground "home" keyframe ctrl, in JOINT_NAMES order, except hip_roll = 0:
-# the original +3.0 / -3.7 deg tilted the right sole onto its outer edge at rest.
+# Playground "home" keyframe ctrl, in JOINT_NAMES order, made left/right mirror
+# symmetric. The original keyframe was slightly asymmetric (hip_roll +3.0 / -3.7
+# deg tilted the right sole onto its outer edge at rest; yaw, knee and ankle
+# differed by 0.005-0.012 rad). The robot model itself is mirror symmetric, so
+# here: hip_roll = hip_yaw = 0, and the right leg mirrors the left (hip_pitch
+# flips sign because the right hip_pitch axis is reversed).
 # Runtime init_pos must match (tests/test_obs_layout.py).
 HOME_JOINT_POS: dict[str, float] = {
-    "left_hip_yaw": 0.002,
+    "left_hip_yaw": 0.0,
     "left_hip_roll": 0.0,
     "left_hip_pitch": -0.63,
     "left_knee": 1.368,
@@ -95,11 +99,11 @@ HOME_JOINT_POS: dict[str, float] = {
     "head_pitch": 0.0,
     "head_yaw": 0.0,
     "head_roll": 0.0,
-    "right_hip_yaw": -0.003,
+    "right_hip_yaw": 0.0,
     "right_hip_roll": 0.0,
-    "right_hip_pitch": 0.635,
-    "right_knee": 1.379,
-    "right_ankle": -0.796,
+    "right_hip_pitch": 0.63,
+    "right_knee": 1.368,
+    "right_ankle": -0.784,
 }
 # The keyframe uses z=0.15, which starts the soles ~1 cm under the floor. In
 # plain MuJoCo the robot settles at base z ~= 0.160 in that pose.
