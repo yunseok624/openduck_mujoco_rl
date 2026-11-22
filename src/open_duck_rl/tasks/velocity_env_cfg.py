@@ -64,8 +64,12 @@ DR_PUSH = True  # random base velocity kicks
 
 # Guide Step 4 "bunny hop" fix: add a gait clock to the actor obs plus a reward
 # for alternating foot contacts. Changes the obs layout -> runtime must match.
-USE_GAIT_PHASE = False
-GAIT_PERIOD = 0.5  # s. Tunable; Playground's reference period is inside its pickle.
+USE_GAIT_PHASE = True
+# Clock from openduck_v2_ws straight_v6 (same robot): 0.54 s cycle, each foot on
+# the ground 58 % of it -> ~16 % double support. Swing 0.23 s sits inside the
+# feet_air_time window [0.1, 0.3] s.
+GAIT_PERIOD = 0.54  # s
+GAIT_DUTY = 0.58
 
 ##
 # Timing (Playground: sim_dt=0.002, ctrl_dt=0.02).
@@ -98,10 +102,25 @@ MOVE_THRESHOLD = 0.02
 FEET_SENSOR = "feet_ground_contact"
 FOOT_HEIGHT_SENSOR = "foot_height_scan"
 
-# Swing foot height (MicroDuck recipe: 2 cm, mjlab default weights -2.0 / -0.25).
-FOOT_CLEARANCE_TARGET = 0.02
-FOOT_CLEARANCE_WEIGHT = -2.0
-FOOT_SWING_HEIGHT_WEIGHT = -0.25
+# Swing foot height: positive Gaussian on sole height (openduck_v2_ws style).
+# std 1 cm: a foot on the ground scores exp(-4) ~ 0.02, 1 cm short ~ 0.37.
+# Mean over two feet, so the step maximum is ~0.5 * weight while one foot swings.
+FOOT_HEIGHT_TARGET = 0.02
+FOOT_HEIGHT_STD = 0.01
+FOOT_HEIGHT_WEIGHT = 1.5
+
+# Minimum lateral foot spacing (sole sites, yaw trunk frame). HOME is ~181 mm;
+# 1 cm of free margin, then ((0.17 - d) / 0.02)^2: 1 cm short -> 0.25,
+# 3 cm short -> 2.25 (about the tracking weight), capped at 16.
+# Raised 0.15 -> 0.17 after the symmetry run (09-08-10): walking spacing was
+# 153 mm, which put both soles on their outer edges (+8..9 deg).
+FEET_MIN_DISTANCE = 0.17
+FEET_DISTANCE_SCALE = 0.02
+FEET_DISTANCE_WEIGHT = -1.0
+
+# Terminate when the trunk tilts past this (Isaac open-duck-isaac-lab /
+# openduck_v2_ws: max_root_angle 0.75 rad ~ 43 deg). Was 60 deg.
+FALL_ANGLE_DEG = 43.0
 
 # Trunk level shaping (ported from MicroDuck).
 UPRIGHT_WEIGHT = 2.0
@@ -299,6 +318,14 @@ def make_open_duck_env_cfg(
         ),
     }
 
+    if USE_GAIT_PHASE and not play:
+        # Random clock start per episode so neither foot always steps first.
+        # Not a DR item: it removes a left/right bias, so it is on without DR.
+        # Play/sim2sim/runtime keep offset 0.
+        events["gait_phase_offset"] = EventTermCfg(
+            func=mdp.randomize_gait_phase_offset, mode="reset", params={}
+        )
+
     if dr_on and DR_FRICTION_MASS_COM_KP:
         # Ranges from Open_Duck_Playground/playground/common/randomize.py.
         events["foot_friction"] = EventTermCfg(
@@ -419,29 +446,32 @@ def make_open_duck_env_cfg(
                 "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
             },
         ),
-        # Swing foot height (MicroDuck recipe). clearance: |height - target| x foot
-        # speed, so only a moving foot is judged. swing_height: peak height at each
-        # landing vs target. Neither needs the foot to move forward.
-        "foot_clearance": RewardTermCfg(
-            func=mdp.feet_clearance,
-            weight=FOOT_CLEARANCE_WEIGHT,
+        # Swing foot height: Gaussian on sole height of swing feet (swing = gait
+        # clock when USE_GAIT_PHASE, else actual air). Replaces mjlab
+        # feet_clearance / feet_swing_height, which were too small to matter.
+        "foot_height": RewardTermCfg(
+            func=mdp.feet_swing_height_exp,
+            weight=FOOT_HEIGHT_WEIGHT,
             params={
-                "target_height": FOOT_CLEARANCE_TARGET,
                 "height_sensor_name": FOOT_HEIGHT_SENSOR,
+                "target_height": FOOT_HEIGHT_TARGET,
+                "std": FOOT_HEIGHT_STD,
                 "command_name": "twist",
                 "command_threshold": MOVE_THRESHOLD,
-                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
+                "sensor_name": FEET_SENSOR,
+                "period": GAIT_PERIOD if USE_GAIT_PHASE else None,
+                "duty": GAIT_DUTY,
             },
         ),
-        "foot_swing_height": RewardTermCfg(
-            func=mdp.feet_swing_height,
-            weight=FOOT_SWING_HEIGHT_WEIGHT,
+        # Keep the feet apart: the gait clock + foot height run pulled them under
+        # the trunk (181 -> 83 mm) and stood on the sole edges.
+        "feet_distance": RewardTermCfg(
+            func=mdp.feet_too_close,
+            weight=FEET_DISTANCE_WEIGHT,
             params={
-                "sensor_name": FEET_SENSOR,
-                "height_sensor_name": FOOT_HEIGHT_SENSOR,
-                "target_height": FOOT_CLEARANCE_TARGET,
-                "command_name": "twist",
-                "command_threshold": MOVE_THRESHOLD,
+                "min_distance": FEET_MIN_DISTANCE,
+                "scale": FEET_DISTANCE_SCALE,
+                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
             },
         ),
         # Base stability.
@@ -460,11 +490,11 @@ def make_open_duck_env_cfg(
         "lin_vel_z_l2": RewardTermCfg(func=mdp.lin_vel_z_l2, weight=-2.0),
         "ang_vel_xy_l2": RewardTermCfg(func=mdp.ang_vel_xy_l2, weight=-0.05),
         # Smoothness / effort.
-        "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.1),
+        "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.5),
         "torques_l2": RewardTermCfg(func=mdp.joint_torques_l2, weight=-1e-3),
         # Posture.
         "joint_deviation_hip": RewardTermCfg(
-            func=mdp.joint_deviation_l1, weight=-0.2, params={"asset_cfg": hip_cfg}
+            func=mdp.joint_deviation_l1, weight=-1.0, params={"asset_cfg": hip_cfg}
         ),
         "joint_deviation_head": RewardTermCfg(
             func=mdp.joint_deviation_l1, weight=-0.5, params={"asset_cfg": head_cfg}
@@ -484,6 +514,7 @@ def make_open_duck_env_cfg(
             params={
                 "sensor_name": FEET_SENSOR,
                 "period": GAIT_PERIOD,
+                "duty": GAIT_DUTY,
                 "command_name": "twist",
                 "command_threshold": MOVE_THRESHOLD,
             },
@@ -497,7 +528,7 @@ def make_open_duck_env_cfg(
     terminations = {
         "time_out": TerminationTermCfg(func=mdp.time_out, time_out=True),
         "fell_over": TerminationTermCfg(
-            func=mdp.bad_orientation, params={"limit_angle": math.radians(60.0)}
+            func=mdp.bad_orientation, params={"limit_angle": math.radians(FALL_ANGLE_DEG)}
         ),
         "base_too_low": TerminationTermCfg(
             func=mdp.root_height_below_minimum, params={"minimum_height": 0.08}

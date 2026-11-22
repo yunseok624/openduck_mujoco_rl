@@ -1,7 +1,7 @@
 """Task registration. mjlab imports this module through the `mjlab.tasks`
 entry point declared in pyproject.toml, so `uv run train <TASK_ID>` finds it."""
 
-from mjlab.rl.exporter_utils import get_base_metadata
+from mjlab.rl.exporter_utils import attach_metadata_to_onnx, get_base_metadata
 from mjlab.tasks.registry import register_mjlab_task
 from mjlab.tasks.velocity.rl import VelocityOnPolicyRunner
 
@@ -12,23 +12,41 @@ STAND_TASK = "Mjlab-Stand-Flat-OpenDuck"
 VELOCITY_TASK = "Mjlab-Velocity-Flat-OpenDuck"
 
 
-def open_duck_export_metadata(env, run_name: str) -> dict:
-    """mjlab's base ONNX metadata + the timing and gait-clock info sim2sim.py
-    and the runtime need, so an .onnx file fully describes how to drive it."""
-    md = get_base_metadata(env, run_name)
-    md["step_dt"] = env.step_dt
-    md["physics_dt"] = env.physics_dt
+def open_duck_extra_metadata(env) -> dict:
+    """Timing and gait-clock info that mjlab's base metadata lacks."""
+    md = {"step_dt": env.step_dt, "physics_dt": env.physics_dt}
     om = env.observation_manager
     if "gait_phase" in om.active_terms["actor"]:
         md["gait_period"] = om.get_term_cfg("actor", "gait_phase").params["period"]
     return md
 
 
-class OpenDuckOnPolicyRunner(VelocityOnPolicyRunner):
-    """Exports ONNX (with open_duck_export_metadata) on every checkpoint save."""
+def open_duck_export_metadata(env, run_name: str) -> dict:
+    """mjlab's base ONNX metadata + the timing and gait-clock info sim2sim.py
+    and the runtime need, so an .onnx file fully describes how to drive it."""
+    return {**get_base_metadata(env, run_name), **open_duck_extra_metadata(env)}
 
-    def get_export_metadata(self, run_name: str) -> dict:
-        return open_duck_export_metadata(self.env.unwrapped, run_name)
+
+class OpenDuckOnPolicyRunner(VelocityOnPolicyRunner):
+    """Exports ONNX (with open_duck_export_metadata) on every checkpoint save.
+
+    mjlab 1.6.0 VelocityOnPolicyRunner.save() calls get_base_metadata()
+    directly and never asks the runner for metadata, so a get_export_metadata()
+    override is dead code. Re-attach the full metadata after the parent save
+    instead. Without this, gait_period / step_dt never reached the .onnx and
+    sim2sim refused gait-phase policies (run 2026-11-22_05-56-57).
+    """
+
+    def save(self, path: str, infos=None):
+        super().save(path, infos)
+        _, _, onnx_path = self._get_export_paths(path)
+        if not onnx_path.exists():
+            return  # parent already printed the export failure
+        try:
+            # The parent already attached the base keys; add only ours.
+            attach_metadata_to_onnx(str(onnx_path), open_duck_extra_metadata(self.env.unwrapped))
+        except Exception as e:
+            print(f"[WARN] ONNX metadata attach failed (training continues): {e}")
 
 
 # Guide Step 3: all commands 0. Short run to validate train -> ONNX -> sim2sim.

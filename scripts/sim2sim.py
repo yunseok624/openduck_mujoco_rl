@@ -62,7 +62,7 @@ GYRO_SENSOR = "gyro"
 
 # Command ranges for keyboard control (Playground joystick ranges).
 VX_MAX, VY_MAX, WZ_MAX = 0.15, 0.2, 1.0
-FALL_ANGLE = math.radians(60.0)  # same as training termination
+FALL_ANGLE = math.radians(43.0)  # same as training termination (FALL_ANGLE_DEG)
 CAM_DISTANCE, CAM_ELEVATION, CAM_AZIMUTH = 1.0, -10.0, 90.0  # mjlab play view
 
 # mjlab training solver: velocity_env_cfg MujocoCfg(iterations=10, ls_iterations=20)

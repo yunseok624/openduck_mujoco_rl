@@ -39,16 +39,58 @@ def _command_active(env: ManagerBasedRlEnv, command_name: str, threshold: float)
 ##
 
 
+_GAIT_OFFSET_ATTR = "_open_duck_gait_phase_offset"
+
+
+def gait_phase_offset(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """[B] per-env clock offset in cycles, in [0, 1). Zero until
+    randomize_gait_phase_offset has run (play, sim2sim, runtime: offset 0)."""
+    off = getattr(env, _GAIT_OFFSET_ATTR, None)
+    if off is None or off.shape[0] != env.num_envs:
+        off = torch.zeros(env.num_envs, device=env.device)
+        setattr(env, _GAIT_OFFSET_ATTR, off)
+    return off
+
+
+def gait_cycle_fraction(env: ManagerBasedRlEnv, period: float) -> torch.Tensor:
+    """[B] position in the gait cycle, in [0, 1): t / period + offset."""
+    t = env.episode_length_buf.float() * env.step_dt
+    return torch.remainder(t / period + gait_phase_offset(env), 1.0)
+
+
 def gait_phase(env: ManagerBasedRlEnv, period: float) -> torch.Tensor:
     """[sin, cos] of a fixed-period gait clock driven by episode time.
 
     Runtime must reproduce it exactly:
         t = control_step_index * ctrl_dt   (reset to 0 when the policy starts)
         phase = 2*pi * t / period
+    Training adds a random per-episode offset (randomize_gait_phase_offset), so
+    the policy has seen every starting phase and the runtime's offset 0 is one
+    of them.
     """
-    t = env.episode_length_buf.float() * env.step_dt
-    phase = 2.0 * math.pi * t / period
+    phase = 2.0 * math.pi * gait_cycle_fraction(env, period)
     return torch.stack([torch.sin(phase), torch.cos(phase)], dim=-1)
+
+
+##
+# Events.
+##
+
+
+def randomize_gait_phase_offset(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None) -> None:
+    """Reset event: draw a new clock offset in [0, 1) cycles for the reset envs.
+
+    Why: with the clock always starting at phase 0, the duty-0.58 pattern makes
+    the RIGHT foot take the first step of every episode. Random truncation
+    restarts episodes every ~9 s, so "start walking on the right foot" is a
+    constant slice of the data. Both gait-clock runs (2026-11-22_05-56-57,
+    07-02-41) stepped more often and shorter with the right foot; the no-clock
+    run G did not. A random offset makes the first foot 50/50.
+    """
+    off = gait_phase_offset(env)
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    off[env_ids] = torch.rand(len(env_ids), device=env.device)
 
 
 ##
@@ -95,31 +137,92 @@ def track_ang_vel_z_exp(
     return torch.exp(-err / std**2)
 
 
+def desired_stance(env: ManagerBasedRlEnv, period: float, duty: float) -> torch.Tensor:
+    """[B, 2] bool: should (left, right) be on the ground at this point of the clock.
+
+    Uses the same clock as gait_phase (gait_cycle_fraction, incl. offset). Left stance is
+    frac in [0, duty); right is the same pattern shifted half a period. With
+    duty > 0.5 both feet are down for 2 * (duty - 0.5) of the cycle (double
+    support); duty = 0.5 is the old strict alternation.
+    """
+    frac = gait_cycle_fraction(env, period)
+    left = frac < duty
+    right = torch.remainder(frac + 0.5, 1.0) < duty
+    return torch.stack([left, right], dim=-1)
+
+
 def feet_contact_phase_match(
     env: ManagerBasedRlEnv,
     sensor_name: str,
     period: float,
     command_name: str,
     command_threshold: float = 0.02,
+    duty: float = 0.5,
 ) -> torch.Tensor:
     """Count of feet whose contact state matches the gait clock (0, 1 or 2).
 
-    Left foot should be in stance on the first half of the period, right foot on
-    the second half. This is the anti-"bunny hop" term from the guide (Step 4):
-    without it nothing forces the feet to alternate. When the command is ~0 both
-    feet should be in stance, so standing still also scores 2.
+    Desired contacts come from desired_stance(period, duty). This is the
+    anti-"bunny hop" term from the guide (Step 4): without it nothing forces the
+    feet to alternate. When the command is ~0 both feet should be in stance, so
+    standing still also scores 2.
     Assumes the contact sensor's primaries are ordered (left, right).
     """
     sensor: ContactSensor = env.scene[sensor_name]
     assert sensor.data.found is not None
     contact = sensor.data.found > 0  # [B, 2]
-    t = env.episode_length_buf.float() * env.step_dt
-    frac = torch.remainder(t / period, 1.0)
-    left_stance = frac < 0.5
-    desired = torch.stack([left_stance, ~left_stance], dim=-1)  # [B, 2]
+    desired = desired_stance(env, period, duty)
     moving = _command_active(env, command_name, command_threshold).bool().unsqueeze(-1)
     desired = torch.where(moving, desired, torch.ones_like(desired))
     return torch.sum((contact == desired).float(), dim=1)
+
+
+def feet_swing_height_exp(
+    env: ManagerBasedRlEnv,
+    height_sensor_name: str,
+    target_height: float,
+    std: float,
+    command_name: str,
+    command_threshold: float = 0.02,
+    sensor_name: str | None = None,
+    period: float | None = None,
+    duty: float = 0.5,
+) -> torch.Tensor:
+    """Gaussian reward on sole height for swing feet, mean over the two feet.
+
+    exp(-((h - target) / std)^2) for each foot that should be swinging, 0 for
+    stance feet; averaged over both feet, so one foot at target scores 0.5.
+    Zero when the command is ~0.
+
+    Which foot is "swinging": with a gait clock (period given) the clock's swing
+    phase, as in openduck_v2_ws straight_v6 -- a foot left on the ground during
+    its swing phase scores ~0, so dragging is not free. Without a clock, the
+    foot's actual air state from the contact sensor.
+
+    Why a positive Gaussian instead of mjlab feet_clearance / feet_swing_height:
+    those are measured in metres, so 1 cm of missing lift cost ~0.004 per step
+    against 2.5 for velocity tracking (run 2026-11-22_04-17-56 logs: 0.1-0.2 %).
+    The policy ignored them and lifted 13-15 mm against a 20 mm target.
+    """
+    height_sensor = env.scene[height_sensor_name]
+    h = height_sensor.data.heights  # [B, 2], sole above floor
+    if period is not None:
+        swing = ~desired_stance(env, period, duty)
+    else:
+        assert sensor_name is not None, "need sensor_name when no gait clock is given"
+        contact: ContactSensor = env.scene[sensor_name]
+        assert contact.data.found is not None
+        swing = contact.data.found == 0
+    score = torch.exp(-torch.square((h - target_height) / std)) * swing.float()
+    moving = _command_active(env, command_name, command_threshold)
+
+    # Log mean sole height of swing feet while moving (replaces the
+    # Metrics/peak_height_mean that mjlab's feet_swing_height used to log).
+    mask = swing.float() * moving.unsqueeze(-1)
+    env.extras.setdefault("log", {})["Metrics/swing_height_mean"] = torch.sum(
+        h * mask
+    ) / torch.clamp(torch.sum(mask), min=1.0)
+
+    return torch.mean(score, dim=1) * moving
 
 
 ##
@@ -198,6 +301,47 @@ def feet_flat_penalty(
         g_site = quat_apply_inverse(quats[:, i, :], gravity)
         per_foot[:, i] = torch.sum(torch.square(g_site[:, :2]), dim=1)
     return torch.sum(per_foot * (found > 0).float(), dim=1)
+
+
+def feet_lateral_distance(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _ROBOT) -> torch.Tensor:
+    """[B] left-minus-right foot site distance along the trunk's lateral axis (m).
+
+    Uses the yaw-only trunk frame, so trunk roll does not change it. Positive
+    when the left foot is on the left. Expects asset_cfg.site_names = (left, right).
+    """
+    from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
+
+    asset: Entity = env.scene[asset_cfg.name]
+    pos = asset.data.site_pos_w[:, asset_cfg.site_ids, :]  # [B, 2, 3]
+    delta_w = pos[:, 0, :] - pos[:, 1, :]
+    delta_b = quat_apply_inverse(yaw_quat(asset.data.root_link_quat_w), delta_w)
+    return delta_b[:, 1]
+
+
+def feet_too_close(
+    env: ManagerBasedRlEnv,
+    min_distance: float,
+    scale: float,
+    max_cost: float = 16.0,
+    asset_cfg: SceneEntityCfg = _ROBOT,
+) -> torch.Tensor:
+    """((min_distance - d) / scale)^2 when the feet are closer than min_distance.
+
+    d = lateral distance between the two sole sites in the yaw-only trunk frame
+    (feet_lateral_distance). Zero at or above min_distance. Normalised by
+    `scale` so the cost is not lost in metres (the lesson from foot_clearance),
+    and capped at max_cost to keep gradients sane. Crossing feet (d < 0) hits
+    the cap.
+
+    Why: with the gait clock + foot height reward (run 2026-11-22_05-56-57) the
+    policy pulled the feet under the trunk to hold single support without
+    leaning against `upright`: spacing 181 -> 83 mm, hip_roll +-15-20 deg, and
+    since the ankle has no roll axis the soles stood on their outer edges
+    (~20 deg). Nothing in the reward looked at foot spacing.
+    """
+    d = feet_lateral_distance(env, asset_cfg)
+    short = torch.clamp(min_distance - d, min=0.0) / scale
+    return torch.clamp(torch.square(short), max=max_cost)
 
 
 def joint_deviation_l1(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _ROBOT) -> torch.Tensor:

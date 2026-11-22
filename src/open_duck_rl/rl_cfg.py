@@ -4,7 +4,31 @@ Starts from mjlab's Unitree G1 velocity config (tasks/velocity/config/g1/rl_cfg.
 which is the reference mjlab ships for bipeds.
 """
 
+from dataclasses import dataclass, field
+
 from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
+
+
+@dataclass
+class OpenDuckSymmetryCfg:
+    """Kwargs for rsl_rl.extensions.Symmetry (rsl_rl adds `env` itself).
+
+    Data augmentation: every mini-batch also trains on its left/right mirror
+    (tasks/symmetry.py). The mirror loss is off but still logged as
+    Loss/symmetry, which measures how far the policy is from symmetric.
+    """
+
+    data_augmentation_func: str = "open_duck_rl.tasks.symmetry:mirror_obs_and_actions"
+    use_data_augmentation: bool = True
+    use_mirror_loss: bool = False
+    mirror_loss_coeff: float = 0.0
+
+
+@dataclass
+class OpenDuckPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
+    """mjlab's PPO cfg has no symmetry field; rsl_rl PPO accepts symmetry_cfg."""
+
+    symmetry_cfg: OpenDuckSymmetryCfg | None = field(default_factory=OpenDuckSymmetryCfg)
 
 
 def open_duck_ppo_runner_cfg(experiment_name: str = "open_duck_velocity") -> RslRlOnPolicyRunnerCfg:
@@ -26,7 +50,7 @@ def open_duck_ppo_runner_cfg(experiment_name: str = "open_duck_velocity") -> Rsl
             activation="elu",
             obs_normalization=True,
         ),
-        algorithm=RslRlPpoAlgorithmCfg(
+        algorithm=OpenDuckPpoAlgorithmCfg(
             value_loss_coef=1.0,
             use_clipped_value_loss=True,
             clip_param=0.2,

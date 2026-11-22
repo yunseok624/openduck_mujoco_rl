@@ -131,6 +131,11 @@ def test_sim2sim_obs_builders_match_mjlab(env):
 
     torch.manual_seed(0)
     env.reset()
+    # Training draws a random gait clock offset per episode; the runtime (and
+    # sim2sim) start at offset 0. Check the runtime contract at offset 0.
+    from open_duck_rl.tasks import mdp
+
+    mdp.gait_phase_offset(env).zero_()
     for _ in range(25):  # small random actions: moving, but not falling
         env.step(0.3 * (2 * torch.rand(env.num_envs, N) - 1))
     assert not env.termination_manager.terminated.any(), "env reset mid-test; obs would not match"

@@ -108,7 +108,7 @@ uv run python scripts/sim2sim.py logs/rsl_rl/open_duck_stand/<run>/<run>.onnx   
 ```
 완료 기준은 `survived: yes`와 `[compare] PASS`입니다. PASS는 ONNX 안에 obs 정규화가 들어 있고 PyTorch 출력과 같다는 뜻입니다.
 
-**Step 3 (vast.ai)**: forward(vx 0–0.15 m/s, 3000 iter)
+**Step 3 (vast.ai)**: forward(vx 0–0.15 m/s, 2000 iter)
 ```bash
 bash remote/train.sh forward
 RESUME=<run 폴더명> FORWARD_ITERS=2000 bash remote/train.sh forward   # 이 디스크의 run을 2000 iter 더
@@ -190,5 +190,6 @@ uv run python scripts/sim2sim.py <run>.onnx    # ↑↓ vx, ←→ vy, Q/E yaw, 
 - **tracking 보상**: mjlab 내장 대신 Playground 수식을 옮겼습니다. 내장 항은 z속도와 roll/pitch 각속도까지 exp 안에서 벌하고, 횡방향 허용폭이 없습니다. std=0.1에서는 오리의 좌우 흔들림을 강하게 벌합니다.
 - **명령 범위 확장**: 가이드대로 CLI 인자로 넓힙니다. 처음에 단계별 task를 따로 등록했던 것은 tuple을 `-0.2 0.2`로 넘겨 실패한 것을 mjlab 버그로 잘못 판단했기 때문이고, 지금은 제거했습니다.
 - **무작위 재시작** (`RANDOM_RESET_MEAN_S = 10`): 학습 중에만 매 스텝 작은 확률로 에피소드를 "시간 초과"로 끝냅니다(평균 10초). 정책이 서는 법을 배우면 모든 env가 같은 순간에 20초를 채우고 다 같이 재시작하게 되는데, 그 사이에는 학습 데이터에 "막 시작한 자세"가 없어서 정책이 시작 직후 자세를 바로잡는 법을 잊습니다. 첫 Stand 학습에서 `model_200`은 무작위 시작 256개 중 0개, `model_299`는 85개가 넘어졌습니다. 시간 초과로 처리하므로 보상과 학습 목표는 같고, play/sim2sim에는 적용하지 않습니다. 0으로 두면 끕니다.
-- **종료 조건**: 충돌 geom이 발바닥 두 개뿐이라 몸통이 바닥을 통과할 수 있습니다. 그래서 기울기 60°와 base 높이 0.08 m(HOME 0.16 m) 두 조건을 둡니다.
-- **gait phase 주기 0.5 s**는 임시값입니다. Playground 참조 주기는 pickle 안에 있어 확인하지 않았습니다.
+- **종료 조건**: 충돌 geom이 발바닥 두 개뿐이라 몸통이 바닥을 통과할 수 있습니다. 그래서 기울기 43°(Isaac open-duck-isaac-lab / openduck_v2_ws와 같은 0.75 rad, 이전 60°)와 base 높이 0.08 m(HOME 0.16 m) 두 조건을 둡니다. `sim2sim.py`의 넘어짐 판정도 43°입니다.
+- **gait phase는 기본으로 켭니다** (`USE_GAIT_PHASE = True`). 주기 0.54 s, duty 0.58(양발 지지 약 16%)로 openduck_v2_ws `straight_v6`와 같은 값입니다. actor obs 끝에 `gait_phase` 2개가 붙으므로 runtime도 같은 clock을 넣어야 합니다.
+- **발 높이 보상** (`foot_height`, +1.5): 스윙 발의 밑창 높이에 대한 Gaussian(목표 2 cm, std 1 cm, 두 발 평균)입니다. 스윙 여부는 gait clock으로 정하므로, 스윙 구간에 발을 바닥에 두면 거의 0점입니다. mjlab `feet_clearance`/`feet_swing_height`는 미터 단위라 추종의 0.1~0.2% 크기에 그쳐 정책이 무시했기 때문에 교체했습니다.
