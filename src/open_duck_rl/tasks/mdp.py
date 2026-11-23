@@ -352,6 +352,26 @@ def joint_deviation_l1(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _ROBO
     return torch.sum(torch.abs(q - q0), dim=1)
 
 
+def reward_weight(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    reward_name: str,
+    weight_stages: list[dict],
+) -> torch.Tensor:
+    """Step-staged reward weight curriculum (a step function, not interpolation).
+
+    ``weight_stages``: [{"step": int, "weight": float}, ...] in env steps
+    (iteration * num_steps_per_env). The latest stage whose step has passed
+    applies. Mutates the live RewardManager term cfg; env.cfg is a deepcopy.
+    """
+    del env_ids
+    term_cfg = env.reward_manager.get_term_cfg(reward_name)
+    for stage in weight_stages:
+        if env.common_step_counter > stage["step"]:
+            term_cfg.weight = stage["weight"]
+    return torch.tensor([term_cfg.weight])
+
+
 def stand_still(
     env: ManagerBasedRlEnv,
     command_name: str,

@@ -25,6 +25,7 @@ from typing import Literal
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
@@ -121,6 +122,20 @@ FEET_DISTANCE_WEIGHT = -1.0
 # Terminate when the trunk tilts past this (Isaac open-duck-isaac-lab /
 # openduck_v2_ws: max_root_angle 0.75 rad ~ 43 deg). Was 60 deg.
 FALL_ANGLE_DEG = 43.0
+
+# action_rate_l2 weight curriculum (microduck_rl recipe): weak while the gait
+# bootstraps (a strong smoothness tax makes "do nothing" win), then tighter.
+# Stages are (iteration, weight); converted to env steps with NUM_STEPS_PER_ENV
+# (rl_cfg.py num_steps_per_env). Step function, no interpolation.
+NUM_STEPS_PER_ENV = 24
+ACTION_RATE_STAGES = (
+    (0, -0.1),
+    (500, -0.2),
+    (750, -0.4),
+    (1000, -0.6),
+    (1250, -0.8),
+    (1500, -1.0),
+)
 
 # Trunk level shaping (ported from MicroDuck).
 UPRIGHT_WEIGHT = 2.0
@@ -490,7 +505,8 @@ def make_open_duck_env_cfg(
         "lin_vel_z_l2": RewardTermCfg(func=mdp.lin_vel_z_l2, weight=-2.0),
         "ang_vel_xy_l2": RewardTermCfg(func=mdp.ang_vel_xy_l2, weight=-0.05),
         # Smoothness / effort.
-        "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.5),
+        # Stage-0 value; the "action_rate_weight" curriculum ramps it (ACTION_RATE_STAGES).
+        "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=ACTION_RATE_STAGES[0][1]),
         "torques_l2": RewardTermCfg(func=mdp.joint_torques_l2, weight=-1e-3),
         # Posture.
         "joint_deviation_hip": RewardTermCfg(
@@ -556,8 +572,20 @@ def make_open_duck_env_cfg(
         events=events,
         rewards=rewards,
         terminations=terminations,
-        curriculum={},
-        metrics={"mean_action_acc": MetricsTermCfg(func=mdp.mean_action_acc)},
+        curriculum={
+            "action_rate_weight": CurriculumTermCfg(
+                func=mdp.reward_weight,
+                params={
+                    "reward_name": "action_rate_l2",
+                    "weight_stages": [
+                        {"step": it * NUM_STEPS_PER_ENV, "weight": w} for it, w in ACTION_RATE_STAGES
+                    ],
+                },
+            )
+        },
+        metrics={
+            "mean_action_acc": MetricsTermCfg(func=mdp.mean_action_acc),
+        },
         viewer=ViewerConfig(
             origin_type=ViewerConfig.OriginType.ASSET_BODY,
             entity_name="robot",
