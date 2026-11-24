@@ -101,7 +101,7 @@ bash remote/train.sh stand
 ```
 로컬 PC에서 결과를 받아 sim2sim으로 확인합니다:
 ```bash
-bash remote/sync.sh pull root@ssh5.vast.ai 41234
+bash remote/sync.sh pull root@ssh5.vast.ai 41234   # videos/ 폴더는 받지 않습니다 (W&B에 있음)
 uv run python scripts/sim2sim.py logs/rsl_rl/open_duck_stand/<run>/<run>.onnx --headless --duration 10 \
   --compare-ckpt logs/rsl_rl/open_duck_stand/<run>/model_299.pt
 uv run python scripts/sim2sim.py logs/rsl_rl/open_duck_stand/<run>/<run>.onnx      # viewer
@@ -135,7 +135,7 @@ RESUME_WANDB=<entity>/open_duck_rl/<run_id> RESUME_WANDB_CKPT=model_1500.pt bash
 - **run 경로**: W&B run 페이지 Overview의 "Run path"에 있는 값입니다. `<run_id>`는 run 이름(날짜 폴더명)이 아니라 W&B가 붙인 짧은 ID입니다.
 - **체크포인트**: 기본은 그 run의 가장 마지막 `model_<N>.pt`를 받습니다. 받은 파일은 `logs/rsl_rl/open_duck_velocity/wandb_checkpoints/`에 저장됩니다.
 - **변수 이름**: wandb가 이미 `WANDB_RESUME`라는 환경변수를 다른 뜻(이어쓰기 모드)으로 쓰기 때문에, 이름을 `RESUME_WANDB`로 정했습니다.
-볼 지표는 `Episode_Termination/fell_over`(→0), `Train/mean_episode_length`(→약 430), `Episode_Reward/track_lin_vel_xy`(↑)입니다. 학습 중에는 에피소드를 평균 10초마다 무작위로 끝내므로(아래 "무작위 재시작") 에피소드 길이는 넘어지지 않아도 1000(20초)이 아니라 약 430에서 멈춥니다. 넘어지는지는 `fell_over`로 판단합니다. 영상은 `logs/rsl_rl/open_duck_velocity/<run>/videos/train/`에 저장되고, W&B를 쓰면 run 페이지에도 올라갑니다. 증상이 보이면 `velocity_env_cfg.py`의 보상 가중치를 고칩니다(가이드 Step 4 표 참고). 토끼뜀이 나오면 `USE_GAIT_PHASE = True`로 켭니다. obs에 gait clock이 추가되고, 좌우 발 교대 보상이 붙습니다. 코드를 고쳤으면 `sync.sh push`로 다시 올립니다.
+볼 지표는 `Episode_Termination/fell_over`(→0), `Train/mean_episode_length`(→약 430), `Episode_Reward/track_lin_vel_xy`(↑)입니다. 학습 중에는 에피소드를 평균 10초마다 무작위로 끝내므로(아래 "무작위 재시작") 에피소드 길이는 넘어지지 않아도 1000(20초)이 아니라 약 430에서 멈춥니다. 넘어지는지는 `fell_over`로 판단합니다. 영상은 인스턴스의 `logs/rsl_rl/open_duck_velocity/<run>/videos/train/`에 저장되고, W&B를 쓰면 run 페이지에도 올라갑니다. `sync.sh pull`은 영상을 받지 않으므로 로컬에서는 W&B에서 봅니다. 증상이 보이면 `velocity_env_cfg.py`의 보상 가중치를 고칩니다(가이드 Step 4 표 참고). 토끼뜀이 나오면 `USE_GAIT_PHASE = True`로 켭니다. obs에 gait clock이 추가되고, 좌우 발 교대 보상이 붙습니다. 코드를 고쳤으면 `sync.sh push`로 다시 올립니다.
 
 lateral/full 단계는 `remote/train.sh`에 아직 넣지 않았습니다. 할 때는 위 Task 절의 CLI 범위 인자로 직접 실행합니다.
 

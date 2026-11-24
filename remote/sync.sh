@@ -3,7 +3,7 @@
 # ssh + tar (fresh vast.ai images often have no rsync).
 #
 #   bash remote/sync.sh push <user@host> <port>   # code -> instance (~/openduck_mujoco_rl)
-#   bash remote/sync.sh pull <user@host> <port>   # instance logs/ -> ./logs/
+#   bash remote/sync.sh pull <user@host> <port>   # instance logs/ -> ./logs/ (without videos/)
 #
 # <user@host> and <port> are from the vast.ai "Connect" button, e.g.
 #   ssh -p 41234 root@ssh5.vast.ai  ->  bash remote/sync.sh push root@ssh5.vast.ai 41234
@@ -30,8 +30,9 @@ case "$CMD" in
     echo "pushed to $HOST:$REMOTE_DIR" ;;
   pull)
     mkdir -p logs
-    "${SSH[@]}" "tar czf - -C $REMOTE_DIR logs" | tar xzf - -C .
-    echo "pulled into ./logs:"
+    # videos/ is skipped: W&B already has them and they are the bulk of the transfer.
+    "${SSH[@]}" "tar czf - --exclude=videos -C $REMOTE_DIR logs" | tar xzf - -C .
+    echo "pulled into ./logs (videos/ excluded):"
     ls -1d logs/rsl_rl/*/* 2>/dev/null | tail -5 ;;
   *)
     echo "unknown command: $CMD (push|pull)"; exit 1 ;;
