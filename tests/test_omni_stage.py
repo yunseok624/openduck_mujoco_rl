@@ -44,6 +44,7 @@ def test_forward_stage_is_unchanged():
     """The omni rewards must not leak into the other stages."""
     cfg = V.make_open_duck_env_cfg(stage="forward")
     assert "leg_posture" not in cfg.rewards
+    assert "foot_yaw_bias" not in cfg.rewards and "feet_flat" not in cfg.rewards
     assert "joint_deviation_hip" in cfg.rewards
     assert cfg.rewards["track_lin_vel_xy"].func is mdp.track_lin_vel_xy_exp
     assert cfg.rewards["track_ang_vel_z"].params["std"] == pytest.approx(0.1)
@@ -55,6 +56,12 @@ def test_omni_reward_set():
     assert "joint_deviation_hip" not in cfg.rewards
     assert cfg.rewards["leg_posture"].weight == pytest.approx(V.LEG_POSTURE_WEIGHT) and V.LEG_POSTURE_WEIGHT > 0
     assert "hip_posture" not in cfg.rewards
+    bias = cfg.rewards["foot_yaw_bias"]
+    assert bias.func is mdp.foot_yaw_bias_l1 and bias.weight == pytest.approx(V.FOOT_YAW_BIAS_WEIGHT) and bias.weight < 0
+    assert bias.params["tau"] == pytest.approx(V.FOOT_YAW_BIAS_TAU)
+    flat = cfg.rewards["feet_flat"]
+    assert flat.func is mdp.feet_flat_penalty and flat.weight == pytest.approx(V.FEET_FLAT_WEIGHT) and flat.weight < 0
+    assert "hip_yaw_bias" not in cfg.rewards
     assert cfg.rewards["track_lin_vel_xy"].func is mdp.track_lin_vel_xy_filtered
     assert cfg.rewards["track_lin_vel_xy"].params["std"] == pytest.approx(V.OMNI_TRACK_LIN_STD)
     assert cfg.rewards["track_ang_vel_z"].params["std"] == pytest.approx(V.OMNI_TRACK_ANG_STD)
@@ -211,3 +218,94 @@ def test_leg_posture_gaussian(env, monkeypatch):
     q[:, :] = q0
     assert value([0.1, 0.0, 0.0]) == pytest.approx(1.0)
     assert value([0.0, 0.0, 0.0]) == pytest.approx(1.0)
+
+
+def _z_quat(angle):
+    """wxyz quaternion of a rotation about z, [B,4]."""
+    a = torch.as_tensor(angle, dtype=torch.float32)
+    return torch.stack([torch.cos(a / 2), torch.zeros_like(a), torch.zeros_like(a), torch.sin(a / 2)], dim=-1)
+
+
+def test_foot_yaw_bias_prices_the_toe_angle_not_the_swing(env, monkeypatch):
+    term = env.reward_manager.get_term_cfg("foot_yaw_bias")
+    fn, params = term.func, term.params
+    robot = env.scene["robot"]
+    ids = fn.ids.tolist()
+    assert len(ids) == 2
+    n_sites = robot.data.site_quat_w.shape[1]
+    state = {"yaw": torch.zeros(env.num_envs, 2), "trunk": torch.zeros(env.num_envs),
+             "stance": torch.ones(env.num_envs, 2)}
+    sensor = env.scene[V.FEET_SENSOR]
+    monkeypatch.setattr(type(sensor.data), "found", property(lambda self: state["stance"]))
+
+    def site_quat(self):
+        q = torch.zeros(env.num_envs, n_sites, 4)
+        q[:, :, 0] = 1.0
+        for k, i in enumerate(ids):  # foot yaw in the WORLD = trunk yaw + foot yaw relative to the trunk
+            q[:, i, :] = _z_quat(state["yaw"][:, k] + state["trunk"])
+        return q
+
+    monkeypatch.setattr(type(robot.data), "site_quat_w", property(site_quat))
+    monkeypatch.setattr(type(robot.data), "root_link_quat_w", property(lambda self: _z_quat(state["trunk"])))
+    alpha = env.step_dt / V.FOOT_YAW_BIAS_TAU
+
+    # a constant toe-out of 6.7 deg on both soles converges to 2 * 6.7 deg, following the EMA exactly
+    fn.reset(None)
+    off = math.radians(6.7)
+    state["yaw"][:] = torch.tensor([off, -off])  # mirrored: left out (+), right out (-)
+    state["trunk"][:] = 0.7  # the trunk's own heading must not matter
+    for k in range(1, 201):
+        r = fn(env, **params)
+        assert r[0].item() == pytest.approx(2 * off * (1 - (1 - alpha) ** k), rel=1e-3), k
+    assert r[0].item() == pytest.approx(0.234, abs=0.005)  # the ~0.23/step quoted in the cfg comment
+
+    # toe-in and toe-out are both paid
+    fn.reset(None)
+    state["yaw"][:] = torch.tensor([-off, off])
+    for _ in range(400):
+        r = fn(env, **params)
+    assert r[0].item() == pytest.approx(2 * off, abs=0.005)
+
+    # a +-8 deg heading swing at 1.9 Hz around 0 is almost free (vs 0.28 held constant)
+    fn.reset(None)
+    vals = []
+    for k in range(400):
+        a = math.radians(8) * math.sin(2 * math.pi * 1.9 * k * env.step_dt)
+        state["yaw"][:] = torch.tensor([a, -a])
+        vals.append(fn(env, **params)[0].item())
+    assert sum(vals[200:]) / len(vals[200:]) < 0.05
+
+    # only the stance foot counts: a foot in the air keeps its last stance value, so toeing
+    # IN during swing does not cancel a toed-OUT stance (the loophole of an all-time EMA)
+    fn.reset(None)
+    for k in range(400):
+        swing_now = (k // 14) % 2 == 0  # ~0.28 s stance / 0.28 s swing per foot, in anti-phase
+        state["stance"][:] = torch.tensor([0.0, 1.0] if swing_now else [1.0, 0.0])
+        for j in range(2):
+            in_stance = state["stance"][0, j].item() > 0
+            state["yaw"][:, j] = off if in_stance else -off  # +6.7 deg in stance, -6.7 deg while swinging
+        r = fn(env, **params)
+    assert r[0].item() > 1.6 * off, "swing compensation must not cancel a toed-out stance"
+    state["stance"][:] = 1.0
+
+    # a foot that never touches the ground adds nothing
+    fn.reset(None)
+    state["stance"][:] = 0.0
+    state["yaw"][:] = torch.tensor([off, off])
+    for _ in range(100):
+        r = fn(env, **params)
+    assert r.abs().max() == 0
+    state["stance"][:] = 1.0
+
+    # reset restarts only the reset envs
+    state["yaw"][:] = torch.tensor([off, off])
+    for _ in range(100):
+        fn(env, **params)
+    fn.reset(torch.tensor([0]))
+    assert fn.ema[0].abs().sum() == 0 and fn.ema[1].abs().sum() > 0
+
+
+def test_feet_flat_is_wired_in_omni(env):
+    term = env.reward_manager.get_term_cfg("feet_flat")
+    got = term.func(env, **term.params)
+    assert got.shape == (env.num_envs,) and torch.all(got >= 0) and torch.isfinite(got).all()

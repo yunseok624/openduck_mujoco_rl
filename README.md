@@ -154,9 +154,11 @@ AUTO_STOP=1 OMNI_ITERS=5000 bash remote/train.sh omni
 | 선속도 추종 | `track_lin_vel_xy`, 옆 오차 ±0.1 m/s 무료, std 0.1 | `track_lin_vel_xy_filtered`: 0.4초 저역통과 속도, 무료 구간 없음, std 0.07 | 옆걸음 명령을 무시하지 못하게. 걸음 흔들림은 필터가 흡수 |
 | 회전 추종 std | 0.1 | 0.25 | 처음부터 회전을 배울 때 gradient가 사라지지 않게 |
 | 고관절 자세 | `joint_deviation_hip` L1 −1.0 | `leg_posture` Gaussian +1.0, 다리 10개 관절 전체 (보행 std: yaw 0.3, roll 0.08, hip_pitch·knee 0.4, ankle 0.35) | 옆걸음의 hip_roll, 회전의 hip_yaw를 벌하지 않게 |
+| 발바닥 고정 방향 (팔자·안짱걸음) | 없음 | `foot_yaw_bias` −1.0: 몸통 기준 밑창 방향의 1초 이동평균(EMA)에 L1, **접지 중인 발만** 갱신 | 걸음 중 방향 변화는 공짜, 디딜 때의 고정 toe 각도만 벌점. 스윙 중 반대로 돌려 상쇄하지 못하게 접지 조건. 6.7°에서 step당 0.23 |
+| 디딘 발바닥 기울기 | 없음 | `feet_flat` −5.0: 접지 발의 밑창 기울기 sin² (스윙 발은 공짜) | 발목에 roll 축이 없어 밑창 roll = 몸통 roll + hip_roll. 바깥 날로 서는 것(+6°)과 몸통 roll 겨냥. 현 걸음에서 step당 0.06~0.09 |
 
-  값은 모두 `velocity_env_cfg.py`의 `OMNI_*`, `LEG_POSTURE_*` 상수입니다.
-- **볼 지표**: `Episode_Reward/track_lin_vel_xy`, `track_ang_vel_z`, `leg_posture`, `Metrics/twist/error_vel_xy`, `error_vel_yaw`. 후진·옆걸음에서 발이 서로 부딪치면 `feet_distance`(−1.0, 최소 170 mm)와 `foot_height`를 먼저 의심합니다.
+  값은 모두 `velocity_env_cfg.py`의 `OMNI_*`, `LEG_POSTURE_*`, `FOOT_YAW_BIAS_*`, `FEET_FLAT_WEIGHT` 상수입니다.
+- **볼 지표**: `Episode_Reward/track_lin_vel_xy`, `track_ang_vel_z`, `leg_posture`, `foot_yaw_bias`, `feet_flat`, `Metrics/twist/error_vel_xy`, `error_vel_yaw`. 후진·옆걸음에서 발이 서로 부딪치면 `feet_distance`(−1.0, 최소 170 mm)와 `foot_height`를 먼저 의심합니다.
 - 결과는 `logs/rsl_rl/open_duck_omni/`에 저장됩니다. 이 정책은 관측 형식이 같아서 런타임 계약(`test_obs_layout.py`)은 그대로입니다.
 
 학습된 정책은 로컬에서도 볼 수 있습니다: `uv run play Mjlab-Velocity-Flat-OpenDuck --checkpoint-file <model.pt>`. W&B를 썼다면 로컬 PC에서도 `bash remote/wandb_login.sh`로 같은 계정에 로그인한 뒤 `--wandb-run-path <entity>/open_duck_rl/<run_id>`로 파일을 받지 않고 바로 볼 수 있습니다. play도 기본은 전진 범위이므로, 넓힌 범위로 보려면 학습 때와 같은 `--env.commands.twist.ranges...` 인자를 붙입니다.

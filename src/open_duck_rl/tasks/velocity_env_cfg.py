@@ -182,6 +182,26 @@ LEG_POSTURE_STD_STANDING = {
 LEG_POSTURE_STD_WALKING = {
     r".*hip_yaw.*": 0.3, r".*hip_roll.*": 0.08, r".*hip_pitch.*": 0.4, r".*knee.*": 0.4, r".*ankle.*": 0.35,
 }
+# Constant sole toe-in / toe-out. Run 2026-11-24_04-37-38 walked forward 7 deg
+# toed-out (hip_yaw +6.6), sidestepped 8 deg toed-in. An EMA penalty on the
+# hip_yaw *joint* (run 06-22-16) only moved it: hip_yaw 6.6 -> 4.1 deg but the
+# soles stayed 6.7 deg off (toed-in forward, 4 deg toed-out backward) because
+# hip_roll / hip_pitch rotate the foot too. So the EMA is on the sole heading in
+# the trunk frame (HOME = 0 for both), updated only while the foot is on the
+# ground: a constant stance toe angle is paid, the swing of the heading during a
+# step is not, and toeing in during swing cannot cancel a toed-out stance.
+# 6.7 deg on both soles costs 0.23 per step.
+FOOT_YAW_BIAS_WEIGHT = -1.0
+FOOT_YAW_BIAS_TAU = 1.0  # s
+
+# Stance-sole tilt (sin^2 of the sole normal vs gravity, swing foot free). The
+# ankle has no roll axis, so sole roll = trunk roll + hip_roll and nothing in the
+# omni rewards looked at it: every direction stood on the OUTER edge of the soles
+# (+6 deg stance roll in run 06-22-16; +2 deg in the forward-only run), sidestep
+# swing feet were tipped -7 deg (up to -16 deg at vy 0.15). Weight -2.0 fixed
+# a 10-13 deg outer edge in the forward-only run (commit c6bcde5); the tilt is
+# smaller now (~6 deg -> 0.02/step at -2.0), so -5.0 for a comparable push.
+FEET_FLAT_WEIGHT = -5.0
 # Smallest forced spin-in-place |wz| as a fraction of the max. 0.4 meant wz < 0.4
 # was never trained standing still: wz 0.05 / 0.1 gave no rotation, 0.15 half.
 OMNI_TURN_IN_PLACE_MIN_FRAC = 0.1
@@ -608,6 +628,23 @@ def make_open_duck_env_cfg(
                 "std_running": LEG_POSTURE_STD_WALKING,
                 "walking_threshold": MOVE_THRESHOLD,
                 "running_threshold": 1e6,  # one walking regime
+            },
+        )
+        rewards["foot_yaw_bias"] = RewardTermCfg(
+            func=mdp.foot_yaw_bias_l1,
+            weight=FOOT_YAW_BIAS_WEIGHT,
+            params={
+                "sensor_name": FEET_SENSOR,
+                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
+                "tau": FOOT_YAW_BIAS_TAU,
+            },
+        )
+        rewards["feet_flat"] = RewardTermCfg(
+            func=mdp.feet_flat_penalty,
+            weight=FEET_FLAT_WEIGHT,
+            params={
+                "sensor_name": FEET_SENSOR,
+                "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
             },
         )
 

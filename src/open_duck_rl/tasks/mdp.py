@@ -443,6 +443,70 @@ def joint_deviation_l1(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _ROBO
     return torch.sum(torch.abs(q - q0), dim=1)
 
 
+class foot_yaw_bias_l1:
+    """Cost (>= 0 -> NEGATIVE weight): sum over feet of |EMA_tau(stance sole yaw in the trunk frame)|.
+
+    Prices only the *time-averaged* toe-in / toe-out of the soles on the ground.
+    The EMA of each foot is updated only while that foot is in contact and holds
+    its value during swing, so (a) swinging the heading during a step (turning,
+    pivoting) averages out and is free, a constant stance toe angle is paid in
+    full, and (b) the policy cannot cancel a toed-out stance by toeing in during
+    swing. HOME is exactly 0 for both soles (site x axis in the trunk frame has
+    yaw 0.0 deg), so no reference is needed.
+
+    Why on the sole and not on the hip_yaw joint: the first attempt (an EMA on
+    hip_yaw, run 2026-11-24_06-22-16) cut hip_yaw from 6.6 to 4.1 deg but the soles
+    stayed 6.7 deg off -- toe-out walking turned into toe-in, and a 5 deg toe-out
+    appeared walking backward -- because hip_roll / hip_pitch / the bent leg
+    rotate the foot too. The sole heading is the quantity that matters.
+
+    Assumes the contact sensor's primaries are ordered like the sites (left,
+    right), as feet_contact_phase_match does. Same idea as microduck_rl
+    head_pose_bias_penalty; L1 so the gradient stays constant for large offsets.
+    Stateful: the EMA restarts from 0 on every episode reset.
+    """
+
+    def __init__(self, cfg, env: ManagerBasedRlEnv):
+        asset_cfg = cfg.params.get("asset_cfg", _ROBOT)
+        asset: Entity = env.scene[asset_cfg.name]
+        ids, _ = asset.find_sites(asset_cfg.site_names)
+        self.ids = torch.as_tensor(ids, device=env.device, dtype=torch.long)
+        self.alpha = min(1.0, env.step_dt / float(cfg.params.get("tau", 1.0)))
+        self.ema = torch.zeros(env.num_envs, len(self.ids), device=env.device)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        if env_ids is None:
+            self.ema.zero_()
+        else:
+            self.ema[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        sensor_name: str,
+        asset_cfg: SceneEntityCfg = _ROBOT,
+        tau: float = 1.0,
+    ) -> torch.Tensor:
+        from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
+
+        del tau  # read in __init__
+        asset: Entity = env.scene[asset_cfg.name]
+        contact: ContactSensor = env.scene[sensor_name]
+        assert contact.data.found is not None
+        stance = (contact.data.found > 0).float()  # [B, F]
+        site_quat = asset.data.site_quat_w[:, self.ids, :]  # [B, F, 4]
+        root_quat = asset.data.root_link_quat_w  # [B, 4]
+        B, F, _ = site_quat.shape
+        x_axis = torch.zeros(B, 3, device=site_quat.device)
+        x_axis[:, 0] = 1.0
+        yaw = torch.zeros(B, F, device=site_quat.device)
+        for i in range(F):
+            x_b = quat_apply_inverse(root_quat, quat_apply(site_quat[:, i, :], x_axis))
+            yaw[:, i] = torch.atan2(x_b[:, 1], x_b[:, 0])
+        self.ema += self.alpha * stance * (yaw - self.ema)
+        return torch.sum(torch.abs(self.ema), dim=1)
+
+
 def reward_weight(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
