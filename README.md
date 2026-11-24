@@ -142,8 +142,8 @@ lateral/full 단계는 `remote/train.sh`에 넣지 않았습니다(필요하면 
 
 **omni 단계 (전진·후진·좌우·회전)**
 ```bash
-bash remote/train.sh omni                   # 처음부터 4000 iter (OMNI_ITERS로 변경)
-AUTO_STOP=1 OMNI_ITERS=5000 bash remote/train.sh omni
+bash remote/train.sh omni                   # 처음부터 2500 iter (OMNI_ITERS로 변경)
+AUTO_STOP=1 OMNI_ITERS=4000 bash remote/train.sh omni
 ```
 - **처음부터 학습합니다.** forward 체크포인트를 이어받지 않습니다. mjlab이 체크포인트의 step 카운터를 복원해서 action_rate 커리큘럼이 시작부터 −1.0이 되고, forward 정책의 탐색 std(약 0.05)도 새 동작 학습에 너무 작습니다. `RESUME`/`RESUME_WANDB`를 같이 주면 `train.sh`가 멈춥니다.
 - **명령 범위는 고정입니다** (vx ±0.15, vy ±0.15, wz ±1.0). 단계적으로 넓히지 않습니다(microduck_rl과 같은 방식). 환경의 15%는 "직진 0, 제자리 회전만" 명령(|wz| 0.1~1.0)을 받습니다.

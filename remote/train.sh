@@ -9,7 +9,7 @@
 # Detach with Ctrl-b d, re-attach with: tmux attach -t duck
 #
 # Settings (environment variables):
-#   NUM_ENVS=4096  STAND_ITERS=300  FORWARD_ITERS=2000  OMNI_ITERS=4000
+#   NUM_ENVS=4096  STAND_ITERS=300  FORWARD_ITERS=2000  OMNI_ITERS=2500
 #                  (with a resume, *_ITERS is the number of ADDITIONAL iterations)
 #   VIDEO=True     (set False if setup.sh reported EGL FAILED)
 #   LOGGER         wandb if this machine is logged in to W&B (remote/wandb_login.sh
@@ -138,7 +138,7 @@ for STAGE in "${STAGES[@]}"; do
       exp=open_duck_velocity ;;
     omni)
       uv run train Mjlab-Velocity-Omni-OpenDuck "${common[@]}" \
-        --agent.max-iterations "${OMNI_ITERS:-4000}"
+        --agent.max-iterations "${OMNI_ITERS:-2500}"
       exp=open_duck_omni ;;
   esac
   # Ctrl-C: the trainer may still exit 0, so do not start the next stage.
