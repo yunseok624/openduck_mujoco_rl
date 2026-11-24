@@ -11,6 +11,8 @@ every reward by step_dt, exactly like Playground, so weights are comparable.
 Two tasks are registered from this file (see tasks/__init__.py):
   stand    Mjlab-Stand-Flat-OpenDuck      guide Step 3: all commands 0
   forward  Mjlab-Velocity-Flat-OpenDuck   guide Step 4: vx in [0, 0.15]
+  omni     Mjlab-Velocity-Omni-OpenDuck   forward/back/sideways/turning, trained
+                                          from scratch in one go (see OMNI_*)
 The later stages widen the command ranges from the CLI and resume the
 previous run. mjlab parses tuples as Python literals, so quote them:
   --env.commands.twist.ranges.lin-vel-y "(-0.2, 0.2)"
@@ -89,12 +91,15 @@ RANDOM_RESET_MEAN_S = 10.0
 
 # (lin_vel_x, lin_vel_y, ang_vel_z) ranges per stage. "full" = Playground.
 # Pure RL struggles to learn every direction at once, so widen step by step.
-Stage = Literal["stand", "forward", "lateral", "full"]
+Stage = Literal["stand", "forward", "lateral", "full", "omni"]
 COMMAND_STAGES: dict[str, tuple[tuple[float, float], ...]] = {
     "stand": ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
     "forward": ((0.0, 0.15), (0.0, 0.0), (0.0, 0.0)),
     "lateral": ((-0.15, 0.15), (-0.2, 0.2), (0.0, 0.0)),
     "full": ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0)),
+    # All directions at once, from scratch (microduck_rl recipe: fixed ranges,
+    # no widening curriculum). vy 0.15 and the rewards below differ from "full".
+    "omni": ((-0.15, 0.15), (-0.15, 0.15), (-1.0, 1.0)),
 }
 
 # Below this |v_xy| + |w_z| the command counts as "stand still".
@@ -140,6 +145,46 @@ ACTION_RATE_STAGES = (
 # Trunk level shaping (ported from MicroDuck).
 UPRIGHT_WEIGHT = 2.0
 UPRIGHT_STD_SQ = 0.05
+
+##
+# "omni" stage only (forward/lateral/full keep the rewards above unchanged).
+##
+
+# Fraction of envs that get "lin = 0, |wz| in [0.4, 1] * max" on every resample.
+# Uniform sampling gives ~2 % spin-on-the-spot, which never trains (microduck_rl).
+OMNI_TURN_IN_PLACE_FRACTION = 0.15
+
+# Linear tracking on a 0.4 s low-pass filtered velocity (openduck_v2_ws). The
+# +-0.1 m/s free lateral band of track_lin_vel_xy is gone: it let the policy
+# ignore a sidestep command. Filtering keeps the stride sway (~0.09 m/s std)
+# from being punished; std 0.07 also tightens the loose low-speed tracking
+# (vx 0.03 walked at 0.037).
+OMNI_TRACK_LIN_STD = 0.07
+OMNI_TRACK_LIN_TAU = 0.4
+# Yaw tracking std. 0.1 gives no gradient at |wz - wz_cmd| > 0.3 rad/s, which
+# is nearly all of the range when learning to turn from scratch (microduck: 0.71).
+OMNI_TRACK_ANG_STD = 0.25
+
+# Leg pose as a Gaussian (microduck_rl variable_posture) instead of the hip L1
+# penalty, which charged the hip_roll a sidestep needs and the hip_yaw a turn
+# needs. exp(-mean(err^2 / std^2)) over the 10 leg joints; std is tight when the
+# command is ~0 and wide when walking.
+# Covers hip_pitch / knee / ankle too: omni run 2026-11-24_01-44-42 only held the
+# hip yaw/roll, so walking backward or sideways straightened the legs (knee 41 /
+# 35 deg vs HOME 78 deg, base 193 mm vs 154 mm). On that run's actual gait this
+# reward is 0.98 standing, 0.65 forward, 0.36 backward 0.1, 0.21 sideways 0.1.
+# Walking stds: roll 0.08 (that run swayed hip_roll +-6 deg sideways), ankle 0.35
+# (looser than microduck's 0.25: forward gait sits 22 deg off HOME at the ankle).
+LEG_POSTURE_WEIGHT = 1.0
+LEG_POSTURE_STD_STANDING = {
+    r".*hip_yaw.*": 0.1, r".*hip_roll.*": 0.05, r".*hip_pitch.*": 0.15, r".*knee.*": 0.15, r".*ankle.*": 0.1,
+}
+LEG_POSTURE_STD_WALKING = {
+    r".*hip_yaw.*": 0.3, r".*hip_roll.*": 0.08, r".*hip_pitch.*": 0.4, r".*knee.*": 0.4, r".*ankle.*": 0.35,
+}
+# Smallest forced spin-in-place |wz| as a fraction of the max. 0.4 meant wz < 0.4
+# was never trained standing still: wz 0.05 / 0.1 gave no rotation, 0.15 half.
+OMNI_TURN_IN_PLACE_MIN_FRAC = 0.1
 
 
 def make_open_duck_env_cfg(
@@ -290,18 +335,26 @@ def make_open_duck_env_cfg(
     ranges = UniformVelocityCommandCfg.Ranges(lin_vel_x=vx, lin_vel_y=vy, ang_vel_z=wz)
     rel_standing = 1.0 if stage == "stand" else 0.1  # Playground: 10% zero commands.
 
-    commands = {
-        "twist": UniformVelocityCommandCfg(
-            entity_name="robot",
-            resampling_time_range=(5.0, 10.0),  # Playground resamples every 500 steps (10 s)
-            rel_standing_envs=rel_standing,
-            rel_heading_envs=0.0,
-            heading_command=False,
-            debug_vis=True,
-            ranges=ranges,
-            viz=UniformVelocityCommandCfg.VizCfg(z_offset=0.3, scale=1.0),
-        )
-    }
+    command_kwargs = dict(
+        entity_name="robot",
+        resampling_time_range=(5.0, 10.0),  # Playground resamples every 500 steps (10 s)
+        rel_standing_envs=rel_standing,
+        rel_heading_envs=0.0,
+        heading_command=False,
+        debug_vis=True,
+        ranges=ranges,
+        viz=UniformVelocityCommandCfg.VizCfg(z_offset=0.3, scale=1.0),
+    )
+    if stage == "omni":
+        commands = {
+            "twist": mdp.TurnInPlaceVelocityCommandCfg(
+                rel_turn_in_place_envs=OMNI_TURN_IN_PLACE_FRACTION,
+                turn_in_place_min_frac=OMNI_TURN_IN_PLACE_MIN_FRAC,
+                **command_kwargs
+            )
+        }
+    else:
+        commands = {"twist": UniformVelocityCommandCfg(**command_kwargs)}
 
     ##
     # Events.
@@ -533,6 +586,28 @@ def make_open_duck_env_cfg(
                 "duty": GAIT_DUTY,
                 "command_name": "twist",
                 "command_threshold": MOVE_THRESHOLD,
+            },
+        )
+
+    if stage == "omni":
+        rewards["track_lin_vel_xy"] = RewardTermCfg(
+            func=mdp.track_lin_vel_xy_filtered,
+            weight=2.5,
+            params={"command_name": "twist", "std": OMNI_TRACK_LIN_STD, "tau": OMNI_TRACK_LIN_TAU},
+        )
+        rewards["track_ang_vel_z"].params["std"] = OMNI_TRACK_ANG_STD
+        del rewards["joint_deviation_hip"]
+        rewards["leg_posture"] = RewardTermCfg(
+            func=mdp.variable_posture,
+            weight=LEG_POSTURE_WEIGHT,
+            params={
+                "asset_cfg": SceneEntityCfg("robot", joint_names=C.LEFT_LEG_JOINTS + C.RIGHT_LEG_JOINTS),
+                "command_name": "twist",
+                "std_standing": LEG_POSTURE_STD_STANDING,
+                "std_walking": LEG_POSTURE_STD_WALKING,
+                "std_running": LEG_POSTURE_STD_WALKING,
+                "walking_threshold": MOVE_THRESHOLD,
+                "running_threshold": 1e6,  # one walking regime
             },
         )
 

@@ -10,6 +10,7 @@ from open_duck_rl.tasks.velocity_env_cfg import make_open_duck_env_cfg
 
 STAND_TASK = "Mjlab-Stand-Flat-OpenDuck"
 VELOCITY_TASK = "Mjlab-Velocity-Flat-OpenDuck"
+OMNI_TASK = "Mjlab-Velocity-Omni-OpenDuck"
 
 
 def open_duck_extra_metadata(env) -> dict:
@@ -68,5 +69,16 @@ register_mjlab_task(
     env_cfg=make_open_duck_env_cfg(stage="forward"),
     play_env_cfg=make_open_duck_env_cfg(stage="forward", play=True),
     rl_cfg=open_duck_ppo_runner_cfg("open_duck_velocity"),
+    runner_cls=OpenDuckOnPolicyRunner,
+)
+
+# Forward / backward / sideways / turning, trained from scratch in one run
+# (do not resume a forward checkpoint: it restores the step counter, which jumps
+# the action_rate curriculum to -1.0, and its policy std is ~0.05).
+register_mjlab_task(
+    task_id=OMNI_TASK,
+    env_cfg=make_open_duck_env_cfg(stage="omni"),
+    play_env_cfg=make_open_duck_env_cfg(stage="omni", play=True),
+    rl_cfg=open_duck_ppo_runner_cfg("open_duck_omni"),
     runner_cls=OpenDuckOnPolicyRunner,
 )

@@ -4,11 +4,12 @@
 #   tmux new -s duck
 #   bash remote/train.sh stand            # guide Step 3 (~300 iter)
 #   bash remote/train.sh forward          # guide Step 4, forward only (vx in [0, 0.15])
+#   bash remote/train.sh omni             # forward/back/sideways/turning, from scratch
 #   AUTO_STOP=1 bash remote/train.sh stand forward   # both, then stop the instance
 # Detach with Ctrl-b d, re-attach with: tmux attach -t duck
 #
 # Settings (environment variables):
-#   NUM_ENVS=4096  STAND_ITERS=300  FORWARD_ITERS=2000
+#   NUM_ENVS=4096  STAND_ITERS=300  FORWARD_ITERS=2000  OMNI_ITERS=4000
 #                  (with a resume, *_ITERS is the number of ADDITIONAL iterations)
 #   VIDEO=True     (set False if setup.sh reported EGL FAILED)
 #   LOGGER         wandb if this machine is logged in to W&B (remote/wandb_login.sh
@@ -31,7 +32,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v uv >/dev/null || export PATH="$HOME/.local/bin:$PATH"  # uv from setup.sh in a shell opened before it
 
-[ $# -ge 1 ] || { echo "usage: remote/train.sh stand|forward [forward]"; exit 1; }
+[ $# -ge 1 ] || { echo "usage: remote/train.sh stand|forward|omni [...]"; exit 1; }
 STAGES=("$@")
 NUM_ENVS="${NUM_ENVS:-4096}"
 VIDEO="${VIDEO:-True}"
@@ -42,7 +43,12 @@ AUTO_STOP="${AUTO_STOP:-0}"
 ##
 
 for s in "${STAGES[@]}"; do
-  case "$s" in stand|forward) ;; *) echo "unknown stage: $s (stand|forward)"; exit 1 ;; esac
+  case "$s" in stand|forward|omni) ;; *) echo "unknown stage: $s (stand|forward|omni)"; exit 1 ;; esac
+  # omni always starts from scratch (a resumed forward checkpoint carries the
+  # step counter and a collapsed policy std), so RESUME* would be silently ignored.
+  if [ "$s" = omni ] && { [ -n "${RESUME:-}" ] || [ -n "${RESUME_WANDB:-}" ]; }; then
+    echo "omni trains from scratch: unset RESUME / RESUME_WANDB (they only apply to forward)"; exit 1
+  fi
 done
 
 if [ -n "${RESUME:-}" ] && [ -n "${RESUME_WANDB:-}" ]; then
@@ -130,6 +136,10 @@ for STAGE in "${STAGES[@]}"; do
       uv run train Mjlab-Velocity-Flat-OpenDuck "${common[@]}" \
         --agent.max-iterations "${FORWARD_ITERS:-2000}" "${extra[@]}"
       exp=open_duck_velocity ;;
+    omni)
+      uv run train Mjlab-Velocity-Omni-OpenDuck "${common[@]}" \
+        --agent.max-iterations "${OMNI_ITERS:-4000}"
+      exp=open_duck_omni ;;
   esac
   # Ctrl-C: the trainer may still exit 0, so do not start the next stage.
   [ "$interrupted" = 1 ] && { echo "interrupted"; exit 130; }

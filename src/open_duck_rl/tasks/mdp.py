@@ -12,6 +12,7 @@ torch) where noted.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
@@ -32,6 +33,54 @@ def _command_active(env: ManagerBasedRlEnv, command_name: str, threshold: float)
     assert cmd is not None, f"Command '{command_name}' not found."
     total = torch.norm(cmd[:, :2], dim=1) + torch.abs(cmd[:, 2])
     return (total > threshold).float()
+
+
+##
+# Commands.
+##
+
+
+class TurnInPlaceVelocityCommand(UniformVelocityCommand):  # noqa: F405
+    """UniformVelocityCommand + an explicit "spin on the spot" bucket.
+
+    A fraction of the envs get lin = 0 and |wz| in [turn_in_place_min_frac, 1] *
+    max|wz| on every resample. Independent uniform sampling of (vx, vy, wz)
+    almost never gives "lin ~ 0 and |wz| large" (~2 % of samples), so turning
+    in place stays untrained (microduck_rl AGENTS.md, 2026-07 audit).
+    """
+
+    def _resample_command(self, env_ids: torch.Tensor) -> None:
+        super()._resample_command(env_ids)
+        p = self.cfg.rel_turn_in_place_envs
+        if p <= 0.0:
+            return
+        r = torch.empty(len(env_ids), device=self.device)
+        turn_ids = env_ids[r.uniform_(0.0, 1.0) < p]
+        if len(turn_ids) == 0:
+            return
+        lo, hi = self.cfg.ranges.ang_vel_z
+        max_wz = max(abs(lo), abs(hi))
+        sign = torch.where(torch.rand(len(turn_ids), device=self.device) < 0.5, -1.0, 1.0)
+        mag = torch.empty(len(turn_ids), device=self.device).uniform_(
+            self.cfg.turn_in_place_min_frac * max_wz, max_wz
+        )
+        self.vel_command_b[turn_ids, 0] = 0.0
+        self.vel_command_b[turn_ids, 1] = 0.0
+        self.vel_command_b[turn_ids, 2] = sign * mag
+        # A turn env must not be zeroed by the "standing" bucket.
+        self.is_standing_env[turn_ids] = False
+        self.vel_command_w[turn_ids] = self.vel_command_b[turn_ids]
+
+
+@dataclass(kw_only=True)
+class TurnInPlaceVelocityCommandCfg(UniformVelocityCommandCfg):  # noqa: F405
+    # Fraction of envs commanded to turn in place on each resample (0 = off).
+    rel_turn_in_place_envs: float = 0.0
+    # Smallest forced |wz| as a fraction of the range maximum.
+    turn_in_place_min_frac: float = 0.4
+
+    def build(self, env: ManagerBasedRlEnv) -> TurnInPlaceVelocityCommand:
+        return TurnInPlaceVelocityCommand(self, env)
 
 
 ##
@@ -135,6 +184,48 @@ def track_ang_vel_z_exp(
     assert cmd is not None, f"Command '{command_name}' not found."
     err = torch.square(cmd[:, 2] - asset.data.root_link_ang_vel_b[:, 2])
     return torch.exp(-err / std**2)
+
+
+class track_lin_vel_xy_filtered:
+    """exp(-|cmd_xy - v_filt|^2 / std^2) on a low-pass filtered base velocity.
+
+    v_filt is a first-order filter of the body-frame xy velocity (time constant
+    ``tau``, default 0.4 s as in openduck_v2_ws). A gait sways sideways at the
+    step frequency (~1.9 Hz, ~0.09 m/s std in run 2026-11-23_06-55-47); the
+    filter passes the stride-average and damps that sway to ~20 %, so the
+    tracking error is the average drift, not the wobble. This replaces the
+    +-0.1 m/s free lateral band of track_lin_vel_xy, which let the policy
+    ignore a sidestep command up to 0.1 m/s.
+
+    Stateful: the filter restarts from rest on every episode reset.
+    """
+
+    def __init__(self, cfg, env: ManagerBasedRlEnv):
+        tau = float(cfg.params.get("tau", 0.4))
+        self.alpha = min(1.0, env.step_dt / tau)
+        self.v = torch.zeros(env.num_envs, 2, device=env.device)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        if env_ids is None:
+            self.v.zero_()
+        else:
+            self.v[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        command_name: str,
+        std: float,
+        tau: float = 0.4,
+        asset_cfg: SceneEntityCfg = _ROBOT,
+    ) -> torch.Tensor:
+        del tau  # read in __init__
+        asset: Entity = env.scene[asset_cfg.name]
+        cmd = env.command_manager.get_command(command_name)
+        assert cmd is not None, f"Command '{command_name}' not found."
+        self.v += self.alpha * (asset.data.root_link_lin_vel_b[:, :2] - self.v)
+        err = torch.sum(torch.square(cmd[:, :2] - self.v), dim=1)
+        return torch.exp(-err / std**2)
 
 
 def desired_stance(env: ManagerBasedRlEnv, period: float, duty: float) -> torch.Tensor:

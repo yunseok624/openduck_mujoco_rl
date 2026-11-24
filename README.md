@@ -21,7 +21,7 @@ scripts/
   sim2sim.py      Step 3/5: ONNX를 일반 MuJoCo에서 실행. --compare-ckpt로 ONNX==PyTorch 확인
 tests/test_obs_layout.py   실기 runtime과의 계약 (관절 순서, HOME, obs 순서, sim2sim obs == mjlab obs)
 remote/setup.sh   vast.ai 인스턴스 준비: uv, GPU·CUDA 13, EGL(영상), pytest 확인
-remote/train.sh   Step 3/4 학습 (stand | forward)
+remote/train.sh   Step 3/4 학습 (stand | forward | omni)
 remote/sync.sh    로컬 PC ↔ 인스턴스: 코드 push, logs pull (ssh + tar)
 remote/wandb_login.sh   각자의 W&B API 키로 그 머신을 로그인 (선택)
 remote/_wandb.sh        setup/train/wandb_login이 같이 쓰는 W&B 로그인 확인 함수
@@ -43,6 +43,7 @@ GPU가 없어도 됩니다. mjlab은 `CUDA_VISIBLE_DEVICES=""`이면 CPU로 돌�
 |---|---|---|
 | `Mjlab-Stand-Flat-OpenDuck` | 모두 0 | Step 3: 파이프라인 검증 |
 | `Mjlab-Velocity-Flat-OpenDuck` | 기본 [0, 0.15], 0, 0 | Step 4: 전진부터, 이후 CLI로 범위 확장 |
+| `Mjlab-Velocity-Omni-OpenDuck` | [-0.15, 0.15], [-0.15, 0.15], [-1.0, 1.0] | 전진·후진·좌우·회전을 **처음부터 한 번에** 학습 (아래 "omni 단계") |
 
 명령 범위는 CLI로 넓히고, 앞 단계 run을 이어받습니다. mjlab은 tuple 인자를 **Python 리터럴 하나**로 받으므로(`tyro.conf.UsePythonSyntaxForLiteralCollections`) 따옴표로 감싸야 합니다. `-0.2 0.2`처럼 두 값을 띄어 쓰면 `Unrecognized options` 오류가 납니다.
 
@@ -137,7 +138,26 @@ RESUME_WANDB=<entity>/open_duck_rl/<run_id> RESUME_WANDB_CKPT=model_1500.pt bash
 - **변수 이름**: wandb가 이미 `WANDB_RESUME`라는 환경변수를 다른 뜻(이어쓰기 모드)으로 쓰기 때문에, 이름을 `RESUME_WANDB`로 정했습니다.
 볼 지표는 `Episode_Termination/fell_over`(→0), `Train/mean_episode_length`(→약 430), `Episode_Reward/track_lin_vel_xy`(↑)입니다. 학습 중에는 에피소드를 평균 10초마다 무작위로 끝내므로(아래 "무작위 재시작") 에피소드 길이는 넘어지지 않아도 1000(20초)이 아니라 약 430에서 멈춥니다. 넘어지는지는 `fell_over`로 판단합니다. 영상은 인스턴스의 `logs/rsl_rl/open_duck_velocity/<run>/videos/train/`에 저장되고, W&B를 쓰면 run 페이지에도 올라갑니다. `sync.sh pull`은 영상을 받지 않으므로 로컬에서는 W&B에서 봅니다. 증상이 보이면 `velocity_env_cfg.py`의 보상 가중치를 고칩니다(가이드 Step 4 표 참고). 토끼뜀이 나오면 `USE_GAIT_PHASE = True`로 켭니다. obs에 gait clock이 추가되고, 좌우 발 교대 보상이 붙습니다. 코드를 고쳤으면 `sync.sh push`로 다시 올립니다.
 
-lateral/full 단계는 `remote/train.sh`에 아직 넣지 않았습니다. 할 때는 위 Task 절의 CLI 범위 인자로 직접 실행합니다.
+lateral/full 단계는 `remote/train.sh`에 넣지 않았습니다(필요하면 위 Task 절의 CLI 범위 인자로 직접 실행). 4방향 보행은 아래 omni 단계로 학습합니다.
+
+**omni 단계 (전진·후진·좌우·회전)**
+```bash
+bash remote/train.sh omni                   # 처음부터 4000 iter (OMNI_ITERS로 변경)
+AUTO_STOP=1 OMNI_ITERS=5000 bash remote/train.sh omni
+```
+- **처음부터 학습합니다.** forward 체크포인트를 이어받지 않습니다. mjlab이 체크포인트의 step 카운터를 복원해서 action_rate 커리큘럼이 시작부터 −1.0이 되고, forward 정책의 탐색 std(약 0.05)도 새 동작 학습에 너무 작습니다. `RESUME`/`RESUME_WANDB`를 같이 주면 `train.sh`가 멈춥니다.
+- **명령 범위는 고정입니다** (vx ±0.15, vy ±0.15, wz ±1.0). 단계적으로 넓히지 않습니다(microduck_rl과 같은 방식). 환경의 15%는 "직진 0, 제자리 회전만" 명령(|wz| 0.1~1.0)을 받습니다.
+- **omni에서만 바뀌는 보상** (forward/lateral/full은 그대로):
+
+| 항목 | forward | omni | 이유 |
+|---|---|---|---|
+| 선속도 추종 | `track_lin_vel_xy`, 옆 오차 ±0.1 m/s 무료, std 0.1 | `track_lin_vel_xy_filtered`: 0.4초 저역통과 속도, 무료 구간 없음, std 0.07 | 옆걸음 명령을 무시하지 못하게. 걸음 흔들림은 필터가 흡수 |
+| 회전 추종 std | 0.1 | 0.25 | 처음부터 회전을 배울 때 gradient가 사라지지 않게 |
+| 고관절 자세 | `joint_deviation_hip` L1 −1.0 | `leg_posture` Gaussian +1.0, 다리 10개 관절 전체 (보행 std: yaw 0.3, roll 0.08, hip_pitch·knee 0.4, ankle 0.35) | 옆걸음의 hip_roll, 회전의 hip_yaw를 벌하지 않게 |
+
+  값은 모두 `velocity_env_cfg.py`의 `OMNI_*`, `LEG_POSTURE_*` 상수입니다.
+- **볼 지표**: `Episode_Reward/track_lin_vel_xy`, `track_ang_vel_z`, `leg_posture`, `Metrics/twist/error_vel_xy`, `error_vel_yaw`. 후진·옆걸음에서 발이 서로 부딪치면 `feet_distance`(−1.0, 최소 170 mm)와 `foot_height`를 먼저 의심합니다.
+- 결과는 `logs/rsl_rl/open_duck_omni/`에 저장됩니다. 이 정책은 관측 형식이 같아서 런타임 계약(`test_obs_layout.py`)은 그대로입니다.
 
 학습된 정책은 로컬에서도 볼 수 있습니다: `uv run play Mjlab-Velocity-Flat-OpenDuck --checkpoint-file <model.pt>`. W&B를 썼다면 로컬 PC에서도 `bash remote/wandb_login.sh`로 같은 계정에 로그인한 뒤 `--wandb-run-path <entity>/open_duck_rl/<run_id>`로 파일을 받지 않고 바로 볼 수 있습니다. play도 기본은 전진 범위이므로, 넓힌 범위로 보려면 학습 때와 같은 `--env.commands.twist.ranges...` 인자를 붙입니다.
 
