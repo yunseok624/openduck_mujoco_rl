@@ -32,6 +32,7 @@ def env():
     cfg = make_open_duck_env_cfg(stage="stand")
     cfg.scene.num_envs = 4
     e = ManagerBasedRlEnv(cfg=cfg, device="cpu")
+    torch.manual_seed(0)  # random reset yaw / joint offsets: keep the settled state reproducible
     e.reset()
     zero = torch.zeros(4, e.action_manager.total_action_dim)
     for _ in range(60):
@@ -47,9 +48,15 @@ def test_matches_independent_tilt_with_many_envs(env):
     got = mdp.feet_flat_penalty(env, FEET_SENSOR, cfg)
     found = env.scene[FEET_SENSOR].data.found
     want = (_site_tilt_sq(env, cfg) * (found > 0).float()).sum(dim=1)
-    assert torch.all(found > 0), "standing robot should have both soles in contact"
+    # Do NOT require every foot of every env to be in contact: after a random reset
+    # (+-0.05 rad joint offsets, random yaw) about 1 % of envs have a lifted foot
+    # after 60 steps, which made this test flaky (2/256 envs, measured). The reward
+    # must match the independent value whatever the contact state is.
     assert torch.allclose(got, want, rtol=1e-4, atol=1e-8)
-    assert torch.all(got > 0)
+    assert torch.any(found > 0), "no sole in contact: the standing robot did not settle"
+    assert torch.any(got > 0), "a flat penalty of exactly 0 everywhere would hide a wrong normalisation"
+    # A foot without contact adds nothing: with no contact at all the penalty is 0.
+    assert torch.all(got[(found <= 0).all(dim=1)] == 0)
 
 
 def test_swing_foot_is_free(env):
