@@ -229,7 +229,8 @@ FEET_FLAT_WEIGHT = -10.0
 # qacc^2 mean 440-840 (was 1300-3100), trailing swing-foot pitch range -1..+1.5 deg
 # (was -9..-0.2), joint direction changes 14 /s (was 22-25), regular 1.87 Hz steps.
 # Cost: sidestep commands |vy| <= 0.05 are ignored (the robot stands) and vy 0.15
-# reaches only 0.12; the trailing swing foot rolls outward up to 12-16 deg.
+# reaches only 0.12; the trailing swing foot rolls up to 12-16 deg to the side
+# opposite the stance tilt (stance is +5 deg outer edge, swing -8 mean).
 OMNI_JOINT_POS_LIMITS_WEIGHT = -10.0
 OMNI_JOINT_ACC_WEIGHT = -1e-4
 # Smallest forced spin-in-place |wz| as a fraction of the max. 0.4 meant wz < 0.4
