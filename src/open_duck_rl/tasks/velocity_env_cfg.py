@@ -191,7 +191,13 @@ LEG_POSTURE_STD_WALKING = {
 # ground: a constant stance toe angle is paid, the swing of the heading during a
 # step is not, and toeing in during swing cannot cancel a toed-out stance.
 # 6.7 deg on both soles costs 0.23 per step.
-FOOT_YAW_BIAS_WEIGHT = -1.0
+# Run 2026-11-25_00-50-26 trained this at -1.0 and did not move the toe angle
+# (forward -7 deg, backward +8 deg, sidestep stance foot +7..+15 deg; penalty
+# 0.24-0.28 per step on those gaits, ~10 % of the velocity-tracking reward), so
+# the weight is tripled: forward then costs ~0.7 per step, about the size of
+# leg_posture. If that run's toe angle still does not move, the cause is
+# something else, not the weight.
+FOOT_YAW_BIAS_WEIGHT = -3.0
 FOOT_YAW_BIAS_TAU = 1.0  # s
 
 # Stance-sole tilt (sin^2 of the sole normal vs gravity, swing foot free). The
@@ -201,7 +207,9 @@ FOOT_YAW_BIAS_TAU = 1.0  # s
 # swing feet were tipped -7 deg (up to -16 deg at vy 0.15). Weight -2.0 fixed
 # a 10-13 deg outer edge in the forward-only run (commit c6bcde5); the tilt is
 # smaller now (~6 deg -> 0.02/step at -2.0), so -5.0 for a comparable push.
-FEET_FLAT_WEIGHT = -5.0
+# Run 2026-11-25_00-50-26 at -5.0 cut the cost only ~20 % (stance roll 5-8 deg
+# -> 5.3-5.5 deg; 0.05 per step), so it is doubled to -10.0.
+FEET_FLAT_WEIGHT = -10.0
 # Smallest forced spin-in-place |wz| as a fraction of the max. 0.4 meant wz < 0.4
 # was never trained standing still: wz 0.05 / 0.1 gave no rotation, 0.15 half.
 OMNI_TURN_IN_PLACE_MIN_FRAC = 0.1
