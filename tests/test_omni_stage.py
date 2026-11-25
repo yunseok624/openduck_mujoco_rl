@@ -45,6 +45,7 @@ def test_forward_stage_is_unchanged():
     cfg = V.make_open_duck_env_cfg(stage="forward")
     assert "leg_posture" not in cfg.rewards
     assert "foot_yaw_bias" not in cfg.rewards and "feet_flat" not in cfg.rewards
+    assert "joint_acc" not in cfg.rewards and cfg.rewards["joint_pos_limits"].weight == pytest.approx(-1.0)
     assert "joint_deviation_hip" in cfg.rewards
     assert cfg.rewards["track_lin_vel_xy"].func is mdp.track_lin_vel_xy_exp
     assert cfg.rewards["track_ang_vel_z"].params["std"] == pytest.approx(0.1)
@@ -62,6 +63,10 @@ def test_omni_reward_set():
     flat = cfg.rewards["feet_flat"]
     assert flat.func is mdp.feet_flat_penalty and flat.weight == pytest.approx(V.FEET_FLAT_WEIGHT) and flat.weight < 0
     assert "hip_yaw_bias" not in cfg.rewards
+    assert cfg.rewards["joint_pos_limits"].weight == pytest.approx(V.OMNI_JOINT_POS_LIMITS_WEIGHT) == pytest.approx(-10.0)
+    acc = cfg.rewards["joint_acc"]
+    assert acc.func is mdp.joint_acc_l2 and acc.weight == pytest.approx(V.OMNI_JOINT_ACC_WEIGHT) and acc.weight < 0
+    assert len(acc.params["asset_cfg"].joint_names) == 10  # the legs, not the head
     assert cfg.rewards["track_lin_vel_xy"].func is mdp.track_lin_vel_xy_filtered
     assert cfg.rewards["track_lin_vel_xy"].params["std"] == pytest.approx(V.OMNI_TRACK_LIN_STD)
     assert cfg.rewards["track_ang_vel_z"].params["std"] == pytest.approx(V.OMNI_TRACK_ANG_STD)

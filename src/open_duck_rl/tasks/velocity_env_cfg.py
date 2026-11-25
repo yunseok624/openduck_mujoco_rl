@@ -210,6 +210,28 @@ FOOT_YAW_BIAS_TAU = 1.0  # s
 # Run 2026-11-25_00-50-26 at -5.0 cut the cost only ~20 % (stance roll 5-8 deg
 # -> 5.3-5.5 deg; 0.05 per step), so it is doubled to -10.0.
 FEET_FLAT_WEIGHT = -10.0
+
+# Joint limits and leg motion. Run 2026-11-25_01-40-21 (sole weights -3 / -10)
+# sidestepped with a 2.8-3.1 Hz short step: the leading knee sat at 89 of 90 deg
+# (65-79 % of frames within 5 % of the hard limit, min margin 0.0-0.6 %) while the
+# trailing leg swung through a large, fast, irregular motion (joint direction
+# changes 5.4 /s per joint vs 3.6 /s in the previous run). The limit term was
+# -1.0 on the excess over the soft limit (0.95 x 90 = 85.5 deg), which is
+# 0.06 rad at 89 deg -> 0.06 per step, so the policy did not feel it; -10.0
+# makes the same 89 deg cost 0.6 per step.
+# The joint-acceleration penalty (sum of qacc^2 over the 10 leg joints) averages
+# 1300-3000 on the walking gaits of the last two runs, median ~1000-2500 and
+# p95 3300-7500 (stand ~0). -1e-4 puts the mean at 0.13-0.30 per step, about the
+# action_rate cost (0.15), so it regularises the motion without competing with
+# tracking (2.5). It does not separate the two older gaits (leg qacc^2 about the
+# same in both), so the effect was an expectation; the run trained with both terms
+# (2026-11-25_04-04-50) confirmed it: sidestep knee max 83 deg (was 89-90), leg
+# qacc^2 mean 440-840 (was 1300-3100), trailing swing-foot pitch range -1..+1.5 deg
+# (was -9..-0.2), joint direction changes 14 /s (was 22-25), regular 1.87 Hz steps.
+# Cost: sidestep commands |vy| <= 0.05 are ignored (the robot stands) and vy 0.15
+# reaches only 0.12; the trailing swing foot rolls outward up to 12-16 deg.
+OMNI_JOINT_POS_LIMITS_WEIGHT = -10.0
+OMNI_JOINT_ACC_WEIGHT = -1e-4
 # Smallest forced spin-in-place |wz| as a fraction of the max. 0.4 meant wz < 0.4
 # was never trained standing still: wz 0.05 / 0.1 gave no rotation, 0.15 half.
 OMNI_TURN_IN_PLACE_MIN_FRAC = 0.1
@@ -654,6 +676,12 @@ def make_open_duck_env_cfg(
                 "sensor_name": FEET_SENSOR,
                 "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
             },
+        )
+        rewards["joint_pos_limits"].weight = OMNI_JOINT_POS_LIMITS_WEIGHT
+        rewards["joint_acc"] = RewardTermCfg(
+            func=mdp.joint_acc_l2,
+            weight=OMNI_JOINT_ACC_WEIGHT,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=C.LEFT_LEG_JOINTS + C.RIGHT_LEG_JOINTS)},
         )
 
     ##
