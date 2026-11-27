@@ -8,3 +8,10 @@ wandb/
 *.pt
 mujoco_saved_obs.pkl
 MUJOCO_LOG.TXT
+
+# microduck-style reward experiment (omni_micro): local copies, not committed
+src/open_duck_rl/tasks/velocity_env_cfg_micro.py
+src/open_duck_rl/tasks/micro_task.py
+scripts/train_micro.py
+remote/train_micro.sh
+tests/test_omni_micro.py
