@@ -29,6 +29,19 @@ def env():
     e.close()
 
 
+@pytest.fixture(scope="module")
+def env_xb():
+    """omni env with the (default-off) foot_x_bias term switched on."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(V, "OMNI_FOOT_X_BIAS", True)
+        cfg = V.make_open_duck_env_cfg(stage="omni")
+    cfg.scene.num_envs = 8
+    e = ManagerBasedRlEnv(cfg=cfg, device="cpu")
+    e.reset()
+    yield e
+    e.close()
+
+
 def _term(env):
     return env.command_manager.get_term("twist")
 
@@ -44,7 +57,7 @@ def test_forward_stage_is_unchanged():
     """The omni rewards must not leak into the other stages."""
     cfg = V.make_open_duck_env_cfg(stage="forward")
     assert "leg_posture" not in cfg.rewards
-    assert "foot_yaw_bias" not in cfg.rewards and "feet_flat" not in cfg.rewards
+    assert "foot_yaw_bias" not in cfg.rewards and "feet_flat" not in cfg.rewards and "foot_x_bias" not in cfg.rewards
     assert "joint_acc" not in cfg.rewards and cfg.rewards["joint_pos_limits"].weight == pytest.approx(-1.0)
     assert "joint_deviation_hip" in cfg.rewards
     assert cfg.rewards["track_lin_vel_xy"].func is mdp.track_lin_vel_xy_exp
@@ -63,6 +76,7 @@ def test_omni_reward_set():
     flat = cfg.rewards["feet_flat"]
     assert flat.func is mdp.feet_flat_penalty and flat.weight == pytest.approx(V.FEET_FLAT_WEIGHT) and flat.weight < 0
     assert "hip_yaw_bias" not in cfg.rewards
+    assert not V.OMNI_FOOT_X_BIAS and "foot_x_bias" not in cfg.rewards  # off until its run
     assert cfg.rewards["joint_pos_limits"].weight == pytest.approx(V.OMNI_JOINT_POS_LIMITS_WEIGHT) == pytest.approx(-10.0)
     acc = cfg.rewards["joint_acc"]
     assert acc.func is mdp.joint_acc_l2 and acc.weight == pytest.approx(V.OMNI_JOINT_ACC_WEIGHT) and acc.weight < 0
@@ -312,5 +326,68 @@ def test_foot_yaw_bias_prices_the_toe_angle_not_the_swing(env, monkeypatch):
 
 def test_feet_flat_is_wired_in_omni(env):
     term = env.reward_manager.get_term_cfg("feet_flat")
+    got = term.func(env, **term.params)
+    assert got.shape == (env.num_envs,) and torch.all(got >= 0) and torch.isfinite(got).all()
+
+
+def test_foot_x_bias_prices_a_held_stagger_not_the_gait_swap(env_xb, monkeypatch):
+    env = env_xb
+    term = env.reward_manager.get_term_cfg("foot_x_bias")
+    fn, params = term.func, term.params
+    robot = env.scene["robot"]
+    ids = fn.ids.tolist()
+    assert len(ids) == 2
+    n_sites = robot.data.site_pos_w.shape[1]
+    state = {"x": torch.zeros(env.num_envs, 2), "trunk": torch.zeros(env.num_envs)}
+
+    def site_pos(self):
+        p = torch.zeros(env.num_envs, n_sites, 3)
+        c, s = torch.cos(state["trunk"]), torch.sin(state["trunk"])
+        for k, i in enumerate(ids):  # a foot `x` ahead of the origin in the trunk frame, lateral +-90 mm
+            lat = 0.09 if k == 0 else -0.09
+            p[:, i, 0] = c * state["x"][:, k] - s * lat
+            p[:, i, 1] = s * state["x"][:, k] + c * lat
+        return p
+
+    monkeypatch.setattr(type(robot.data), "site_pos_w", property(site_pos))
+    monkeypatch.setattr(type(robot.data), "root_link_quat_w", property(lambda self: _z_quat(state["trunk"])))
+    alpha = env.step_dt / V.FOOT_X_BIAS_TAU
+
+    # a held 20 mm stagger (left ahead) converges to 0.02 following the EMA exactly; heading is irrelevant
+    fn.reset(None)
+    state["x"][:] = torch.tensor([0.010, -0.010])
+    state["trunk"][:] = 0.7
+    for k in range(1, 201):
+        r = fn(env, **params)
+        assert r[0].item() == pytest.approx(0.020 * (1 - (1 - alpha) ** k), rel=1e-3), k
+    assert r[0].item() == pytest.approx(0.020, abs=0.001)
+
+    # either foot ahead is paid the same
+    fn.reset(None)
+    state["x"][:] = torch.tensor([-0.010, 0.010])
+    for _ in range(400):
+        r = fn(env, **params)
+    assert r[0].item() == pytest.approx(0.020, abs=0.001)
+
+    # the forward / backward gait swaps the feet at ~1.9 Hz with a 50 mm swing: almost free
+    fn.reset(None)
+    vals = []
+    for k in range(400):
+        a = 0.026 * math.sin(2 * math.pi * 1.87 * k * env.step_dt)
+        state["x"][:] = torch.tensor([a, -a])
+        vals.append(fn(env, **params)[0].item())
+    assert sum(vals[200:]) / len(vals[200:]) < 0.003
+
+    # reset restarts only the reset envs
+    state["x"][:] = torch.tensor([0.010, -0.010])
+    for _ in range(100):
+        fn(env, **params)
+    fn.reset(torch.tensor([0]))
+    assert fn.ema[0] == 0 and fn.ema[1] > 0
+
+
+def test_foot_x_bias_is_wired_when_enabled(env_xb):
+    env = env_xb
+    term = env.reward_manager.get_term_cfg("foot_x_bias")
     got = term.func(env, **term.params)
     assert got.shape == (env.num_envs,) and torch.all(got >= 0) and torch.isfinite(got).all()

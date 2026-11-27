@@ -211,6 +211,24 @@ FOOT_YAW_BIAS_TAU = 1.0  # s
 # -> 5.3-5.5 deg; 0.05 per step), so it is doubled to -10.0.
 FEET_FLAT_WEIGHT = -10.0
 
+# Held fore-aft stagger of the feet (|EMA of x_left - x_right| in metres, tau 1 s).
+# Run 2026-11-25_04-04-50 sidestepped with the trailing foot 31-37 mm behind the
+# trunk origin and the leading foot at 16 mm (standing: both -26 mm), a 16-17 mm
+# stagger at vy 0.1 / 24 mm at 0.15 (E: 32 / 53 mm; F: reversed, -43 mm), and the
+# trailing leg moved 2.4x the knee range of the leading one. Measured on that gait
+# the EMA is 0.8 mm standing, 1.5-1.8 forward / backward (the feet swap, so it is
+# free), 3 turning, 16-17 / 24 sidestepping and 32 on the (0.1, 0.1) diagonal, which
+# is also pulled in. -10 on metres: 20 mm costs 0.2 per step (foot_yaw_bias, -3, is
+# 0.1-0.35). The calibration was measured in the full trunk frame, the reward uses
+# the yaw-only frame (trunk pitch is small), so expect small differences.
+# Implemented and tested but switched OFF in the omni stage (OMNI_FOOT_X_BIAS): the
+# reward-budget analysis of run 04-04-50 ranked the trunk roll (upright, -0.20..-0.26 /s)
+# as the largest walking cost, so the feet_distance wall is tested first; the sidestep
+# asymmetry may change with it. Set True to train with the term.
+FOOT_X_BIAS_WEIGHT = -10.0
+FOOT_X_BIAS_TAU = 1.0  # s
+OMNI_FOOT_X_BIAS = False
+
 # Joint limits and leg motion. Run 2026-11-25_01-40-21 (sole weights -3 / -10)
 # sidestepped with a 2.8-3.1 Hz short step: the leading knee sat at 89 of 90 deg
 # (65-79 % of frames within 5 % of the hard limit, min margin 0.0-0.6 %) while the
@@ -228,8 +246,9 @@ FEET_FLAT_WEIGHT = -10.0
 # (2026-11-25_04-04-50) confirmed it: sidestep knee max 83 deg (was 89-90), leg
 # qacc^2 mean 440-840 (was 1300-3100), trailing swing-foot pitch range -1..+1.5 deg
 # (was -9..-0.2), joint direction changes 14 /s (was 22-25), regular 1.87 Hz steps.
-# Cost: sidestep commands |vy| <= 0.05 are ignored (the robot stands) and vy 0.15
-# reaches only 0.12; the trailing swing foot rolls up to 12-16 deg to the side
+# Cost: vy 0.15 reaches only 0.12 and sidestep commands |vy| <= 0.05 are not followed
+# from standing still (a start-up problem, not a reward optimum: the same command is
+# followed once the robot already walks, and in the randomised training reset); the trailing swing foot rolls up to 12-16 deg to the side
 # opposite the stance tilt (stance is +5 deg outer edge, swing -8 mean).
 OMNI_JOINT_POS_LIMITS_WEIGHT = -10.0
 OMNI_JOINT_ACC_WEIGHT = -1e-4
@@ -670,6 +689,15 @@ def make_open_duck_env_cfg(
                 "tau": FOOT_YAW_BIAS_TAU,
             },
         )
+        if OMNI_FOOT_X_BIAS:
+            rewards["foot_x_bias"] = RewardTermCfg(
+                func=mdp.foot_x_bias_l1,
+                weight=FOOT_X_BIAS_WEIGHT,
+                params={
+                    "asset_cfg": SceneEntityCfg("robot", site_names=C.FOOT_SITES),
+                    "tau": FOOT_X_BIAS_TAU,
+                },
+            )
         rewards["feet_flat"] = RewardTermCfg(
             func=mdp.feet_flat_penalty,
             weight=FEET_FLAT_WEIGHT,

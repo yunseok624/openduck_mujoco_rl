@@ -507,6 +507,60 @@ class foot_yaw_bias_l1:
         return torch.sum(torch.abs(self.ema), dim=1)
 
 
+class foot_x_bias_l1:
+    """Cost (>= 0 -> NEGATIVE weight): |EMA_tau(x_left - x_right)| of the soles in the yaw-only trunk frame.
+
+    Prices a *held* fore-aft stagger between the two feet and nothing else. When
+    walking forward / backward the feet swap front and back every step, so the
+    difference averages to ~0 over tau and is free (1.5-1.8 mm in the measured
+    gaits); a sidestep that keeps one foot behind the other is paid in full.
+    The EMA is not stance-gated (a swinging foot counts too): the quantity is
+    where the feet are, not how they stand.
+
+    Why: in the sidestep of run 2026-11-25_04-04-50 the trailing foot stood
+    31-37 mm behind the trunk origin and the leading foot 16 mm (standing: both
+    -26 mm), a 16-17 mm held stagger at vy 0.1 and 24 mm at 0.15 (53 mm in run
+    00-50-26, and reversed -43 mm with a 5-7 deg trunk yaw drift in 01-40-21).
+    The trailing leg also did 2.4x the knee motion (15.4 vs 6.5 deg p-p) of the
+    leading one. Nothing in the rewards looked at the feet's fore-aft position
+    (feet_lateral_distance only reads the y axis).
+
+    Expects asset_cfg.site_names = (left, right), like feet_lateral_distance.
+    Same structure as foot_yaw_bias_l1. Stateful: the EMA restarts from 0 on
+    every episode reset.
+    """
+
+    def __init__(self, cfg, env: ManagerBasedRlEnv):
+        asset_cfg = cfg.params.get("asset_cfg", _ROBOT)
+        asset: Entity = env.scene[asset_cfg.name]
+        ids, _ = asset.find_sites(asset_cfg.site_names)
+        self.ids = torch.as_tensor(ids, device=env.device, dtype=torch.long)
+        self.alpha = min(1.0, env.step_dt / float(cfg.params.get("tau", 1.0)))
+        self.ema = torch.zeros(env.num_envs, device=env.device)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        if env_ids is None:
+            self.ema.zero_()
+        else:
+            self.ema[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        asset_cfg: SceneEntityCfg = _ROBOT,
+        tau: float = 1.0,
+    ) -> torch.Tensor:
+        from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
+
+        del tau  # read in __init__
+        asset: Entity = env.scene[asset_cfg.name]
+        pos = asset.data.site_pos_w[:, self.ids, :]  # [B, 2, 3]
+        delta_w = pos[:, 0, :] - pos[:, 1, :]
+        delta_b = quat_apply_inverse(yaw_quat(asset.data.root_link_quat_w), delta_w)
+        self.ema += self.alpha * (delta_b[:, 0] - self.ema)
+        return torch.abs(self.ema)
+
+
 def reward_weight(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
