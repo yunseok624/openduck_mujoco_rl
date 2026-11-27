@@ -114,6 +114,14 @@ FOOT_HEIGHT_SENSOR = "foot_height_scan"
 FOOT_HEIGHT_TARGET = 0.02
 FOOT_HEIGHT_STD = 0.01
 FOOT_HEIGHT_WEIGHT = 1.5
+# omni stage only: 0.020 -> 0.015. Runs 2026-11-27_00-56-45 (feet_distance 0.15) and
+# 04-04-50 lift the swing foot ~20 mm and 88-92 % of that comes from tilting the whole
+# trunk toward the stance foot (~5.8 deg, trunk roll 12-13 deg p-p; the knees barely move:
+# HOME knee 78 deg, soft limit 85.5 deg). upright 2 -> 4 (run 2026-11-27_07-16-52) cut the
+# roll only to 8-9 deg and the gait fell apart: 2.5-3 Hz short steps, clock rewards
+# ignored, knees at the soft limit 30-57 % of the time, fore-aft stagger doubled, so the
+# lift is what forces the roll. A 15 mm target asks for ~3/4 of the lift.
+OMNI_FOOT_HEIGHT_TARGET = 0.015
 
 # Minimum lateral foot spacing (sole sites, yaw trunk frame). HOME is ~181 mm;
 # 1 cm of free margin, then ((0.17 - d) / 0.02)^2: 1 cm short -> 0.25,
@@ -697,6 +705,7 @@ def make_open_duck_env_cfg(
             },
         )
         rewards["feet_distance"].params["min_distance"] = OMNI_FEET_MIN_DISTANCE
+        rewards["foot_height"].params["target_height"] = OMNI_FOOT_HEIGHT_TARGET
         if OMNI_FOOT_X_BIAS:
             rewards["foot_x_bias"] = RewardTermCfg(
                 func=mdp.foot_x_bias_l1,

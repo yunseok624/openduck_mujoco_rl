@@ -80,6 +80,9 @@ def test_omni_reward_set():
     assert cfg.rewards["feet_distance"].params["min_distance"] == pytest.approx(V.OMNI_FEET_MIN_DISTANCE) == pytest.approx(0.15)
     assert V.make_open_duck_env_cfg(stage="forward").rewards["feet_distance"].params["min_distance"] == pytest.approx(0.17)
     assert cfg.rewards["upright"].weight == pytest.approx(V.UPRIGHT_WEIGHT) == pytest.approx(2.0)
+    assert cfg.rewards["foot_height"].params["target_height"] == pytest.approx(V.OMNI_FOOT_HEIGHT_TARGET) == pytest.approx(0.015)
+    fwd = V.make_open_duck_env_cfg(stage="forward")
+    assert fwd.rewards["foot_height"].params["target_height"] == pytest.approx(V.FOOT_HEIGHT_TARGET) == pytest.approx(0.02)
     assert cfg.rewards["joint_pos_limits"].weight == pytest.approx(V.OMNI_JOINT_POS_LIMITS_WEIGHT) == pytest.approx(-10.0)
     acc = cfg.rewards["joint_acc"]
     assert acc.func is mdp.joint_acc_l2 and acc.weight == pytest.approx(V.OMNI_JOINT_ACC_WEIGHT) and acc.weight < 0
