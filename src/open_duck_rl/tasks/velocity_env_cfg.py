@@ -123,6 +123,13 @@ FOOT_HEIGHT_WEIGHT = 1.5
 FEET_MIN_DISTANCE = 0.17
 FEET_DISTANCE_SCALE = 0.02
 FEET_DISTANCE_WEIGHT = -1.0
+# omni stage only: 0.17 -> 0.15. Run 2026-11-25_04-04-50 kept the feet >= 170 mm apart
+# and shifted its weight by rolling the trunk 12-13 deg p-p (upright is its largest
+# walking cost, -0.20..-0.26 /s); the microduck-set run (no feet_distance) shifted it
+# with hip_roll at 149-190 mm spacing and a 2.5 deg trunk roll. 0.15 is the spacing of
+# the symmetry run (153 mm) that stood on the sole edges (+8..9 deg); feet_flat -10
+# now prices that, so the wall is relaxed by 2 cm and the other terms stay as they were.
+OMNI_FEET_MIN_DISTANCE = 0.15
 
 # Terminate when the trunk tilts past this (Isaac open-duck-isaac-lab /
 # openduck_v2_ws: max_root_angle 0.75 rad ~ 43 deg). Was 60 deg.
@@ -689,6 +696,7 @@ def make_open_duck_env_cfg(
                 "tau": FOOT_YAW_BIAS_TAU,
             },
         )
+        rewards["feet_distance"].params["min_distance"] = OMNI_FEET_MIN_DISTANCE
         if OMNI_FOOT_X_BIAS:
             rewards["foot_x_bias"] = RewardTermCfg(
                 func=mdp.foot_x_bias_l1,

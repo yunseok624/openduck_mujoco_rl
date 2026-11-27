@@ -77,6 +77,9 @@ def test_omni_reward_set():
     assert flat.func is mdp.feet_flat_penalty and flat.weight == pytest.approx(V.FEET_FLAT_WEIGHT) and flat.weight < 0
     assert "hip_yaw_bias" not in cfg.rewards
     assert not V.OMNI_FOOT_X_BIAS and "foot_x_bias" not in cfg.rewards  # off until its run
+    assert cfg.rewards["feet_distance"].params["min_distance"] == pytest.approx(V.OMNI_FEET_MIN_DISTANCE) == pytest.approx(0.15)
+    assert V.make_open_duck_env_cfg(stage="forward").rewards["feet_distance"].params["min_distance"] == pytest.approx(0.17)
+    assert cfg.rewards["upright"].weight == pytest.approx(V.UPRIGHT_WEIGHT) == pytest.approx(2.0)
     assert cfg.rewards["joint_pos_limits"].weight == pytest.approx(V.OMNI_JOINT_POS_LIMITS_WEIGHT) == pytest.approx(-10.0)
     acc = cfg.rewards["joint_acc"]
     assert acc.func is mdp.joint_acc_l2 and acc.weight == pytest.approx(V.OMNI_JOINT_ACC_WEIGHT) and acc.weight < 0
